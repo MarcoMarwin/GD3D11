@@ -930,6 +930,29 @@ XRESULT D3D11ShaderManager::Init() {
             .with_category( ShaderCategory::Water ) );
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_LowCloudNoise>( "CS_LowCloudNoise.hlsl" )
             .with_category( ShaderCategory::SkyEffects ) );
+
+        // Lean 3D snow shell (D3D11SnowShell)
+        Shaders.push_back( ShaderInfo::make<VShaderID::VS_SnowHeight>( "VS_SnowHeight.hlsl" )
+            .with_layout( VERTEX_INPUT_LAYOUT_1 )
+            .with_category( ShaderCategory::LightsAndShadows ) );
+        Shaders.push_back( ShaderInfo::make<PShaderID::PS_SnowHeight>( "PS_SnowHeight.hlsl" )
+            .with_category( ShaderCategory::LightsAndShadows ) );
+        Shaders.push_back( ShaderInfo::make<VShaderID::VS_SnowGrid>( "VS_SnowGrid.hlsl" )
+            .with_category( ShaderCategory::LightsAndShadows ) );
+        Shaders.push_back( ShaderInfo::make<PShaderID::PS_SnowGrid>( "PS_SnowGrid.hlsl" )
+            .with_category( ShaderCategory::LightsAndShadows ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowFieldRaw>( "CS_SnowField.hlsl" )
+            .with_macros( { { "CS_SNOW_RAW", "1" } } )
+            .with_category( ShaderCategory::LightsAndShadows ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowFieldBlurX>( "CS_SnowField.hlsl" )
+            .with_macros( { { "CS_SNOW_BLUR_X", "1" } } )
+            .with_category( ShaderCategory::LightsAndShadows ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowFieldBlurY>( "CS_SnowField.hlsl" )
+            .with_macros( { { "CS_SNOW_BLUR_Y", "1" } } )
+            .with_category( ShaderCategory::LightsAndShadows ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowGrid>( "CS_SnowField.hlsl" )
+            .with_macros( { { "CS_SNOW_GRID", "1" } } )
+            .with_category( ShaderCategory::LightsAndShadows ) );
     }
 
     return XR_SUCCESS;

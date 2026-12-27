@@ -6647,6 +6647,8 @@ void GothicAPI::ConfigurePointlightShadowSource( VobLightInfo* lightInfo ) const
     lightInfo->RendererLightEnabled = true;
     lightInfo->RendererLightStatic = false;
     lightInfo->RendererLightFlicker = false;
+    lightInfo->UseRendererFlameProfile = false;
+    lightInfo->CheckedRendererFlameProfile = false;
     lightInfo->RendererLightIntensity = 1.0f;
     lightInfo->RendererLightFlickerPhase = 0.0f;
     lightInfo->RendererLightRange = 0.0f;
@@ -7429,9 +7431,20 @@ void GothicAPI::ConfigureAllPointlightShadowSources() {
         return result;
     };
 
-    // zColor is BGRA; PFX groups use the warmer torch profile.
-    const DWORD TGA_FLAME_LIGHT_COLOR = zColor( 105, 180, 255, 255 ).dword;
-    const DWORD PFX_FLAME_LIGHT_COLOR = zColor( 55, 145, 255, 255 ).dword;
+    // zColor is BGRA; warm golden-amber flame profiles match emissive PFX/TGA flames
+    // and avoid reddish-pink hues on cool blue night snow.
+    const DWORD TGA_FLAME_LIGHT_COLOR = zColor( 68, 175, 255, 255 ).dword;
+    const DWORD PFX_FLAME_LIGHT_COLOR = zColor( 34, 152, 255, 255 ).dword;
+    auto normalizeWarmFlameColor = []( DWORD color ) -> DWORD {
+        const unsigned int r = (color >> 16) & 0xFFu;
+        const unsigned int g = (color >> 8) & 0xFFu;
+        const unsigned int b = color & 0xFFu;
+        if ( r < 110u || r < g || g < b || r * 100u < b * 140u )
+            return color;
+        const unsigned int outG = std::max( g, (r * 62u + 50u) / 100u );
+        const unsigned int outB = std::min( b, (r * 22u + 50u) / 100u );
+        return (color & 0xFF000000u) | (r << 16) | (outG << 8) | outB;
+    };
     auto flameLightColor = [&]( bool hasPfx ) {
         return hasPfx ? PFX_FLAME_LIGHT_COLOR : TGA_FLAME_LIGHT_COLOR;
     };
@@ -7480,7 +7493,7 @@ void GothicAPI::ConfigureAllPointlightShadowSources() {
             suppressRendererSource( lights[dynamicIndex].Info );
 
         createRendererLight( oilLamp.Vob, oilLamp.ShadowAnchor,
-            stableColor, 1.0f, stableRange, false, sourceA, sourceB, {} );
+            normalizeWarmFlameColor( stableColor ), 1.0f, stableRange, false, sourceA, sourceB, {} );
     }
 
     auto flameBelongsToOilLamp = [&]( const ResolvedFlameGroup& flame ) {
@@ -10014,6 +10027,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Effects", "Advanced_WeatherPuddles", std::to_string( s.RainPuddles ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "Advanced_WeatherWetReflections", std::to_string( s.WeatherWetReflections ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "Advanced_WeatherSnowCover", std::to_string( static_cast<int>(s.GetEffectiveSnowCoverMode()) ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Effects", "Advanced_WeatherSnow3DShell", std::to_string( s.WeatherSnow3DShell ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "SurfaceDetail", std::to_string( s.AllowNormalmaps ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "SurfaceDetailStrength", float_to_string( s.SurfaceDetailStrength, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "Advanced_NormalmapStrength", float_to_string( s.AdvancedNormalmapStrength, 2 ).c_str(), ini.c_str() );
@@ -10232,9 +10246,13 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
                 "Effects", "Advanced_WeatherWetReflections", s.WeatherWetReflections, ini );
             s.WeatherSnowCoverMode = GothicRendererSettings::SnowCoverModeOrDefault(
                 GetPrivateProfileIntStrictA( "Effects", "Advanced_WeatherSnowCover", static_cast<int>(s.WeatherSnowCoverMode), ini ) );
+            s.WeatherSnow3DShell = GetPrivateProfileBoolA(
+                "Effects", "Advanced_WeatherSnow3DShell", s.WeatherSnow3DShell, ini );
             if ( s.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_PERMANENT ) {
                 s.PrecipitationMode = GothicRendererSettings::PRECIP_WINTER;
                 s.EnableRain = true;
+            } else if ( s.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_OFF ) {
+                s.WeatherSnow3DShell = false;
             }
         }
 
@@ -12149,6 +12167,64 @@ static void CollectLeafVobs(
                 vi->IsVisualFXLight = vi->IsVisualFXLight || hasVisualFXParent( vob->GetVobParent() );
                 if ( vi->IsVisualFXLight ) {
                     vi->AllowsPointlightShadows = true;
+                }
+                // Apply the unified warm amber flame profile & smooth flicker to runtime-equipped
+                // hand torches and non-magic dynamic flame lights so Gothic's colorAniList never
+                // flashes white/yellow/pink against our emissive PFX/TGA flames.
+                if ( !vi->IsRendererLight && !vi->CheckedRendererFlameProfile && !vi->IsVisualFXLight && !vob->IsStatic() ) {
+                    vi->CheckedRendererFlameProfile = true;
+                    const DWORD baseCol = vi->StableLightColor != 0u ? vi->StableLightColor : vob->GetLightColor();
+                    const unsigned int cr = (baseCol >> 16) & 0xFFu;
+                    const unsigned int cg = (baseCol >> 8) & 0xFFu;
+                    const unsigned int cb = baseCol & 0xFFu;
+                    const bool warmTone = (cr >= 120u && cr * 100u >= cg * 100u && cr * 100u >= cb * 140u);
+                    bool flameNamed = false;
+                    auto checkFlameName = []( const std::string& raw ) {
+                        const std::string lower = ToLowerMaterialName( raw );
+                        return lower.find( "torch" ) != std::string::npos
+                            || lower.find( "fackel" ) != std::string::npos
+                            || lower.find( "candle" ) != std::string::npos
+                            || lower.find( "kerze" ) != std::string::npos
+                            || lower.find( "fire_" ) != std::string::npos
+                            || lower.find( "flame" ) != std::string::npos
+                            || lower.find( "flam" ) != std::string::npos
+                            || lower.find( "lamp" ) != std::string::npos
+                            || lower.find( "lantern" ) != std::string::npos;
+                    };
+                    flameNamed = checkFlameName( vob->GetName() );
+                    if ( !flameNamed ) {
+                        if ( zCVob* parent = vob->GetVobParent() ) {
+                            flameNamed = checkFlameName( parent->GetName() );
+                            if ( !flameNamed && parent->GetVisual() ) {
+                                if ( const char* objName = parent->GetVisual()->GetObjectName() )
+                                    flameNamed = checkFlameName( objName );
+                            }
+                        }
+                    }
+                    bool nearFlameVisual = false;
+                    if ( parentActorLight && warmTone && !flameNamed ) {
+                        const XMVECTOR lightPos = vob->GetPositionWorldXM();
+                        constexpr float kTorchFlameDistSq = 120.0f * 120.0f;
+                        for ( zCVob* pfxVob : Engine::GAPI->GetParticleEffectVobs() ) {
+                            if ( !pfxVob || !pfxVob->GetShowVisual() || !pfxVob->GetVisual() )
+                                continue;
+                            if ( XMVectorGetX( XMVector3LengthSq( pfxVob->GetPositionWorldXM() - lightPos ) ) > kTorchFlameDistSq )
+                                continue;
+                            auto* pfx = reinterpret_cast<zCParticleFX*>(pfxVob->GetVisual());
+                            if ( IsPfxFlameVisual( pfx, pfx->GetEmitter(), true ) ) {
+                                nearFlameVisual = true;
+                                break;
+                            }
+                        }
+                    }
+                    if ( warmTone && (flameNamed || (parentActorLight && nearFlameVisual)) ) {
+                        vi->UseRendererFlameProfile = true;
+                        vi->RendererLightBaseColor = zColor( 34, 152, 255, 255 ).dword;
+                        vi->RendererLightFlicker = true;
+                        vi->RendererLightIntensity = 1.0f;
+                        vi->RendererLightFlickerPhase = static_cast<float>(
+                            (reinterpret_cast<uintptr_t>(vob) >> 4u) & 0xFFu ) * 0.071f;
+                    }
                 }
                 if ( vi->IsRendererLightSuppressed )
                     continue;

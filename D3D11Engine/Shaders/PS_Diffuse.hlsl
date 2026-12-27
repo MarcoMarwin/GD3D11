@@ -297,7 +297,11 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 	// Point lights, only when close enough
 	if (pixelDistZ < 6000.0f) 
 	{
-		litPixel += FP_ComputePointLighting(wsPosition, vsPosition, nrm, float4(color.rgb, Input.vDiffuse.a), specIntensity, specPower, Input.vPosition.xy, twoSidedBacklitMaterial, npcMaterial, vegetationBacklitMask, fpSnowCover, fpFootprintShadow, npcMaterial > 0.5f ? 0.0f : saturate(MI_WetGroundSSRStrength), fpPerturbWS);
+		float3 pointLit = FP_ComputePointLighting(wsPosition, vsPosition, nrm, float4(color.rgb, Input.vDiffuse.a), specIntensity, specPower, Input.vPosition.xy, twoSidedBacklitMaterial, npcMaterial, vegetationBacklitMask, fpSnowCover, fpFootprintShadow, npcMaterial > 0.5f ? 0.0f : saturate(MI_WetGroundSSRStrength), fpPerturbWS);
+		float warmExcess = saturate( (pointLit.r - pointLit.b) * 1.6f );
+		float blueCast = max( litPixel.b - max( litPixel.r, litPixel.g ), 0.0f );
+		litPixel.b -= blueCast * saturate( warmExcess * 1.35f ) * 0.85f;
+		litPixel += pointLit;
 	}
 
 	output.vColor = float4(litPixel, 1);

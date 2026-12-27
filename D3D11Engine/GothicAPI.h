@@ -506,6 +506,7 @@ public:
     std::vector<SkeletalVobInfo*>& GetPointlightAnimatedSkeletalMeshVobs();
     std::vector<VobInfo*>& GetPointlightAnimatedVobCasters();
     std::vector<VobInfo*>& GetDynamicallyAddedVobs();
+    const std::vector<zCVob*>& GetParticleEffectVobs() const { return ParticleEffectVobs; }
 
     /** Returns the current cameraposition */
     XMFLOAT3 GetCameraPosition();

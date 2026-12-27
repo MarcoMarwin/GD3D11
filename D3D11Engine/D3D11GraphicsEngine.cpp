@@ -6,6 +6,7 @@
 #include "AlignedAllocator.h"
 #include "D3D11Effect.h"
 #include "D3D11Ocean.h"
+#include "D3D11SnowShell.h"
 #include "D3D11GShader.h"
 #include "D3D11LineRenderer.h"
 #include "D3D11PShader.h"
@@ -929,6 +930,7 @@ D3D11GraphicsEngine::~D3D11GraphicsEngine() {
     DynamicWorldDepthBuffer.reset();
     m_FootprintTrackMaps[0].reset();
     m_FootprintTrackMaps[1].reset();
+    m_SnowShell.reset();
     m_FootprintMaxBlendState.Reset();
     ReflectionCube.Reset();
     GothicDepthBufferStateInfo::DeleteCachedObjects();
@@ -8602,6 +8604,23 @@ void D3D11GraphicsEngine::DrawWaterSurfaces() {
     DrawWaterSurfaces( nullptr, nullptr, nullptr, nullptr, nullptr, nullptr );
 }
 
+void D3D11GraphicsEngine::BuildSnowGeometry() {
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    if ( FeatureLevel10Compatibility || !settings.WeatherSnow3DShell ) {
+        if ( m_SnowShell )
+            m_SnowShell->Release();
+        return;
+    }
+    if ( !m_SnowShell )
+        m_SnowShell = std::make_unique<D3D11SnowShell>();
+    m_SnowShell->Build( *this );
+}
+
+void D3D11GraphicsEngine::DrawSnowGeometry() {
+    if ( m_SnowShell && m_SnowShell->IsActive() )
+        m_SnowShell->DrawGBuffer( *this );
+}
+
 void D3D11GraphicsEngine::SetupWaterVertexPipeline() {
     XMMATRIX view = Engine::GAPI->GetViewMatrixXM();
     Engine::GAPI->SetViewTransformXM( view );  // Update view transform
@@ -15212,6 +15231,9 @@ XRESULT D3D11GraphicsEngine::OnVobRemovedFromWorld( zCVob* vob ) {
 void D3D11GraphicsEngine::OnWorldReset() {
     if ( Effects ) {
         Effects->InvalidateActorExposure( nullptr );
+    }
+    if ( m_SnowShell ) {
+        m_SnowShell->InvalidateHeightMap();
     }
     m_FootprintFadeAccumSeconds = 0.0f;
 }

@@ -181,7 +181,9 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
             float indoorBoundary = saturate((1.0f - light.IsIndoor) + light.IsIndoor * indoorPixel);
             lighting *= lerp(indoorBoundary, 1.0f, saturate(light.IgnoreIndoorOutdoorLimit));
 
-            lighting = saturate( lighting );
+            float lightMax = max( lighting.r, max( lighting.g, lighting.b ) );
+            if ( lightMax > 1.0f )
+                lighting /= lightMax;
 
             totalLighting += lighting;
             maxLighting = max( maxLighting, lighting );
@@ -191,12 +193,18 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
     float3 activeLighting = LimitLightIntensity ? maxLighting : totalLighting;
     if ( any( activeLighting > 0 ) ) {
         float4 existing = RW_HDR[pixelCoord];
+        float3 baseExisting = existing.rgb;
+        // Neutralize excess cool moonlight blue cast under strong warm firelight so amber + blue snow
+        // stays warm golden-amber instead of summing into magenta/lavender.
+        float warmExcess = saturate( (activeLighting.r - activeLighting.b) * 1.6f );
+        float blueCast = max( baseExisting.b - max( baseExisting.r, baseExisting.g ), 0.0f );
+        baseExisting.b -= blueCast * saturate( warmExcess * 1.35f ) * 0.85f;
         if ( LimitLightIntensity ) {
             // Match legacy MAX blend: each light uses max(light, existing) individually.
             // Since we see all lights at once, take the per-light max.
-            RW_HDR[pixelCoord] = float4( max( existing.rgb, maxLighting ), existing.a );
+            RW_HDR[pixelCoord] = float4( max( baseExisting, maxLighting ), existing.a );
         } else {
-            RW_HDR[pixelCoord] = float4( existing.rgb + totalLighting, existing.a );
+            RW_HDR[pixelCoord] = float4( baseExisting + totalLighting, existing.a );
         }
     }
 }

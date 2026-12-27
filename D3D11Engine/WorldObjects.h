@@ -507,6 +507,8 @@ struct VobLightInfo {
     bool RendererLightEnabled = true;
     bool RendererLightStatic = false;
     bool RendererLightFlicker = false;
+    bool UseRendererFlameProfile = false;
+    bool CheckedRendererFlameProfile = false;
     float RendererLightIntensity = 1.0f;
     float RendererLightFlickerPhase = 0.0f;
     float RendererLightRange = 0.0f;

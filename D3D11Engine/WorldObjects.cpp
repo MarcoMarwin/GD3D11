@@ -89,14 +89,14 @@ float3 VobLightInfo::GetEffectivePositionWorld() const {
 }
 
 DWORD VobLightInfo::GetEffectiveLightColor() const {
-    if ( IsRendererLight )
+    if ( IsRendererLight || UseRendererFlameProfile )
         return RendererLightBaseColor;
 
     return Vob ? Vob->GetLightColor() : 0u;
 }
 
 float VobLightInfo::GetEffectiveLightIntensity() const {
-    if ( !IsRendererLight )
+    if ( !IsRendererLight && !UseRendererFlameProfile )
         return 1.0f;
 
     float flicker = 1.0f;

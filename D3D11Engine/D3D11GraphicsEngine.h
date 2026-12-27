@@ -56,6 +56,7 @@ struct MeshInfo;
 struct RenderToTextureBuffer;
 class D3D11Effect;
 class D3D11Ocean;
+class D3D11SnowShell;
 
 struct AlphaMeshData {
     MeshKey mk;
@@ -418,6 +419,8 @@ public:
     void GetFootprintTrackParams( float3& outOriginAndSize, float& outEnabled ) const override;
     ID3D11ShaderResourceView* GetFootprintTrackSRV() const;
     void UpdateFootprintTrackMap();
+    void BuildSnowGeometry();
+    void DrawSnowGeometry();
 
     void SetFrameNeedsJitter() { m_FrameNeedsJitter = true; }
 
@@ -853,6 +856,7 @@ private:
     std::unique_ptr<RenderToTextureBuffer> RainExclusionMaskBuffer;
     std::unique_ptr<RenderToTextureBuffer> WaterCoverageBuffer;
     std::unique_ptr<RenderToTextureBuffer> m_FootprintTrackMaps[2];
+    std::unique_ptr<D3D11SnowShell> m_SnowShell;
     int m_FootprintTrackIndex = 0;
     XMFLOAT2 m_FootprintTrackOrigin = XMFLOAT2( 0.0f, 0.0f );
     bool m_FootprintTrackInitialized = false;

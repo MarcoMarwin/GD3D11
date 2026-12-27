@@ -211,6 +211,9 @@
     <ClInclude Include="ShoreField.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="D3D11SnowShell.h">
+      <Filter>Engine\D3D11</Filter>
+    </ClInclude>
     <ClInclude Include="D3D11PShader.h">
       <Filter>Engine\D3D11</Filter>
     </ClInclude>
@@ -622,6 +625,9 @@
     </ClCompile>
     <ClCompile Include="ShoreField.cpp">
       <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="D3D11SnowShell.cpp">
+      <Filter>Engine\D3D11</Filter>
     </ClCompile>
     <ClCompile Include="D3D11PShader.cpp">
       <Filter>Engine\D3D11</Filter>

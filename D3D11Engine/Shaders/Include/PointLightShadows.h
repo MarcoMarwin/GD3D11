@@ -685,28 +685,6 @@ float3 PLS_ApplyWinterSnowCoverWithExposureCore(
     return lerp( baseDiffuse, snowAlbedo, snowCover );
 }
 
-float3 PLS_ApplyWinterSnowCoverWithExposure(
-    float rawExposure,
-    float3 wsPosition,
-    float3 wsNormal,
-    float3 diffuseColor,
-    float snowAccumulation,
-    float vertLighting,
-    float vegetationMask,
-    float twoSidedBacklitMaterial,
-    float npcMaterial,
-    out float outSnowCover,
-    float npcSnowCover = 0.0f,
-    float grassBaseProximity = 0.0f )
-{
-    float2 unusedDriftXZ;
-    return PLS_ApplyWinterSnowCoverWithExposureCore(
-        rawExposure, wsPosition, wsNormal, diffuseColor, snowAccumulation,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
-        outSnowCover, npcSnowCover, grassBaseProximity,
-        float3( 0.0f, 1.0f, 0.0f ), 99999.0f, 0, unusedDriftXZ );
-}
-
 float3 PLS_ApplyWinterSnowCoverWithParallax(
     Texture2D rainShadowmap,
     SamplerComparisonState compSampler,
@@ -755,31 +733,6 @@ float3 PLS_ApplyWinterSnowCoverWithParallax(
         vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
         outSnowCover, npcSnowCover, grassBaseProximity,
         wsViewDir, viewDistance, parallaxSteps, outSnowDriftXZ );
-}
-
-float3 PLS_ApplyWinterSnowCover(
-    Texture2D rainShadowmap,
-    SamplerComparisonState compSampler,
-    matrix rainViewProj,
-    float3 wsPosition,
-    float3 wsNormal,
-    float3 diffuseColor,
-    float snowAccumulation,
-    float vertLighting,
-    float vegetationMask,
-    float twoSidedBacklitMaterial,
-    float npcMaterial,
-    out float outSnowCover,
-    float npcSnowCover = 0.0f,
-    float grassBaseProximity = 0.0f )
-{
-    float2 unusedDriftXZ;
-    return PLS_ApplyWinterSnowCoverWithParallax(
-        rainShadowmap, compSampler, rainViewProj,
-        wsPosition, wsNormal, diffuseColor, snowAccumulation,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
-        outSnowCover, npcSnowCover, grassBaseProximity,
-        float3( 0.0f, 1.0f, 0.0f ), 99999.0f, 0, unusedDriftXZ );
 }
 
 void PLS_ApplyNpcWetness(
@@ -1401,7 +1354,10 @@ float3 PLS_ComputePointLightLighting(
     float3 specBare = pow( spec, specPower ) * specIntensity * lightColor * falloff;
     float3 specColored = lerp( specBare, specBare * diffuseColor, specMod );
 
-    float3 color = saturate( falloff * ndl * lightColor );
+    // Hue-preserving peak clamp prevents bright amber torches from clipping red into yellow-white/pink.
+    float3 rawColor = max( falloff * ndl * lightColor, 0.0f );
+    float maxComp = max( rawColor.r, max( rawColor.g, rawColor.b ) );
+    float3 color = (maxComp > 1.0f) ? (rawColor / maxComp) : rawColor;
     return color * diffuseColor + specColored;
 }
 

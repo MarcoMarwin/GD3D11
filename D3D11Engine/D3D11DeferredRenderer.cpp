@@ -94,9 +94,13 @@ void D3D11DeferredRenderer::AddGeometryPasses( RenderGraph& graph,
                 if ( rtvs[i] )
                     context->ClearRenderTargetView( rtvs[i], black );
             }
+            engine.BuildSnowGeometry();
+            engine.SetViewport( ViewportInfo( 0, 0, engine.GetResolution() ) );
+
             context->OMSetRenderTargets( rtvCount, rtvs, engine.GetDepthBuffer()->GetDepthStencilView().Get() );
 
             Engine::GAPI->DrawWorldMeshNaive();
+            engine.DrawSnowGeometry();
             engine.DrawWindowReveals();
 
             engine.SetViewport( ViewportInfo( 0, 0, engine.GetResolution() ) );
