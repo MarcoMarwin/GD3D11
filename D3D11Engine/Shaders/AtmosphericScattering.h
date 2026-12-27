@@ -96,6 +96,7 @@ cbuffer Atmosphere : register( b1 )
 	float4 AC_MoonScreenPos;
 	matrix AC_RainViewProjFar;
 	float4 AC_RainFarParams;
+	float4 AC_SnowHeat[8];
 };
 
 // The scale equation calculated by Vernier's Graphical Analysis
@@ -680,6 +681,7 @@ float ComputeWorldLowCloudGlobalShadow(float baseFogHeight, float nightTimeBlend
 {
 	return 0.0f;
 }
+
 #endif // ENABLE_LOW_CLOUDS
 
 float GetNightWeight()
@@ -1023,6 +1025,71 @@ float3 ApplyR11G11B10IGNDither(float3 color, float2 pixelPos, float3 minBlendQua
 	float3 quantum = exp2(floor(log2(valueForExponent)) - float3(6.0f, 6.0f, 5.0f));
 	float3 stepSize = max(quantum * 0.5f, minBlendQuantum);
 	return max(color + ditherNoise * stepSize, 0.0f);
+}
+
+// Fast organic campfire / heat-source snow melt factor [0..1] (0 = untouched snow, 1 = melted bare ground).
+float AC_SnowHeatHash21(float2 p)
+{
+	float3 p3 = frac(float3(p.xyx) * 0.1031f);
+	p3 += dot(p3, p3.yzx + 33.33f);
+	return frac((p3.x + p3.y) * p3.z);
+}
+
+float AC_SnowHeatNoise(float2 p)
+{
+	float2 i = floor(p);
+	float2 f = frac(p);
+	float2 u = f * f * (3.0f - 2.0f * f);
+	float a = AC_SnowHeatHash21(i);
+	float b = AC_SnowHeatHash21(i + float2(1.0f, 0.0f));
+	float c = AC_SnowHeatHash21(i + float2(0.0f, 1.0f));
+	float d = AC_SnowHeatHash21(i + float2(1.0f, 1.0f));
+	return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float AC_ComputeSnowHeatMelt(float3 wsPosition)
+{
+	if (AC_SnowHeat[0].w <= 0.001f)
+		return 0.0f;
+
+	float melt = 0.0f;
+	bool hasNoise = false;
+	float wobble = 0.0f;
+
+	[loop]
+	for (int i = 0; i < 8; ++i)
+	{
+		float radius = AC_SnowHeat[i].w;
+		if (radius <= 0.001f)
+			break;
+
+		float3 d = wsPosition - AC_SnowHeat[i].xyz;
+		float maxBound = radius * 1.15f;
+		// Cheap component reject before dot/sqrt: >99% of pixels skip all distance & noise math.
+		// Y reaches 2x further than XZ (vertical weight 0.5, matching Kirides SnowSurface.hlsl) so
+		// elevated campfire flames (~60-90 cm above uneven ground) still melt terrain underneath cleanly.
+		if (abs(d.x) > maxBound || abs(d.z) > maxBound || abs(d.y) > maxBound * 2.0f)
+			continue;
+
+		float dSq = d.x * d.x + d.z * d.z + d.y * d.y * 0.25f;
+		if (dSq >= maxBound * maxBound)
+			continue;
+
+		if (!hasNoise)
+		{
+			float n0 = AC_SnowHeatNoise(wsPosition.xz * 0.014f);
+			float n1 = AC_SnowHeatNoise(wsPosition.xz * 0.038f + float2(17.3f, 9.1f));
+			wobble = ((n0 * 0.65f + n1 * 0.35f) - 0.5f) * 0.25f;
+			hasNoise = true;
+		}
+
+		float rNorm = sqrt(dSq) / radius + wobble;
+		float thisMelt = 1.0f - smoothstep(0.45f, 1.0f, rNorm);
+		melt = max(melt, thisMelt);
+		if (melt >= 0.999f)
+			return 1.0f;
+	}
+	return melt;
 }
 
 #endif

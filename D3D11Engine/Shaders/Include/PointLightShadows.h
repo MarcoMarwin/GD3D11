@@ -1034,12 +1034,18 @@ void PLS_PrepareDeferredPointLightSurfaceEx(
         PLS_DecodeNpcWeather( gb3Z, npcSnow, npcWet );
     }
 
+    float effectiveSnowAccum = snowAccumulation;
+    if ( effectiveSnowAccum > 0.001f && npcMaterial <= 0.5f )
+    {
+        effectiveSnowAccum *= (1.0f - AC_ComputeSnowHeatMelt( wsPosition ));
+    }
+
     // Sample RainShadowmap at most ONCE (5-tap fast kernel) for both snow and wetness on deferred pointlight pixels.
     float sharedExposure = 1.0f;
     if ( npcMaterial <= 0.5f )
     {
         float foliageFactor = max( saturate( vegetationMask ), saturate( twoSidedBacklitMaterial ) * 0.92f );
-        bool needSnow = (snowAccumulation > 0.001f) && (wsNormal.y >= -0.18f || foliageFactor > 0.01f);
+        bool needSnow = (effectiveSnowAccum > 0.001f) && (wsNormal.y >= -0.18f || foliageFactor > 0.01f);
         bool needWet = (sceneWetness * ssrStrength > 0.002f) && (twoSidedBacklitMaterial <= 0.5f && vegetationMask <= 0.5f && wsNormal.y >= 0.25f);
         if ( needSnow || needWet )
         {
@@ -1055,7 +1061,7 @@ void PLS_PrepareDeferredPointLightSurfaceEx(
     float snowCover = 0.0f;
     diffuseColor = PLS_ApplyWinterSnowCoverWithExposure(
         sharedExposure,
-        wsPosition, wsNormal, preSnowDiffuse, snowAccumulation,
+        wsPosition, wsNormal, preSnowDiffuse, effectiveSnowAccum,
         vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity );
     diffuseColor = PLS_ApplySurfaceFootprintsWithNormal(
         footprintTrackMap, linearSampler,

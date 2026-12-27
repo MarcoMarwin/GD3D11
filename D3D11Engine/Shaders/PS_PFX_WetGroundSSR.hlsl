@@ -1078,7 +1078,9 @@ PS_OUTPUT PSMain(PS_INPUT input)
     if (rainExposure <= 0.001f)
         return MakeWetGroundOutput(sceneColor, 0.0f);
 
-    float snowAccum = saturate(AC_SnowAccumulation);
+    float rawSnowAccum = saturate(AC_SnowAccumulation);
+    float snowHeatMelt = (rawSnowAccum > 0.01f) ? AC_ComputeSnowHeatMelt(wsPosition) : 0.0f;
+    float snowAccum = rawSnowAccum * (1.0f - snowHeatMelt);
     float snowFalling = saturate(AC_SnowWeight);
     float liquidRain = saturate(AC_LiquidRainWeight);
     float snowThawMelt = (snowAccum > 0.01f && (liquidRain > 0.02f || snowFalling < 0.02f))

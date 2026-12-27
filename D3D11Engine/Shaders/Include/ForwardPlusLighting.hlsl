@@ -244,8 +244,10 @@ float3 FP_ComputeSunLighting(
 {
     float3 wsNormal = normalize( mul( float4( normal, 0.0f ), SQ_InvView ).xyz );
     float3 preSnowDiffuse = diffuseColor;
+    float snowHeatMelt = (AC_SnowAccumulation > 0.001f && npcMaterial <= 0.5f)
+        ? AC_ComputeSnowHeatMelt( wsPosition ) : 0.0f;
     float effectiveSnowAccumulation = AC_SnowAccumulation * ((npcMaterial <= 0.5f)
-        ? PLS_GetWaterSurfaceSnowFactor( TX_WaterSurfaceHeight, AC_WaterSurfaceMapping, wsPosition ) : 1.0f);
+        ? PLS_GetWaterSurfaceSnowFactor( TX_WaterSurfaceHeight, AC_WaterSurfaceMapping, wsPosition ) * (1.0f - snowHeatMelt) : 1.0f);
     float snowCover = 0.0f;
     diffuseColor = PLS_ApplyWinterSnowCover(
         TX_RainShadowmap, SS_Comp, SQ_RainViewProj,

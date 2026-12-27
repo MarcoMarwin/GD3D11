@@ -700,7 +700,7 @@ struct GothicRendererSettings {
 
         HDRLumWhite = 11.2f;
         HDRMiddleGray = 0.8f;
-        BloomThreshold = 0.9f;
+        BloomThreshold = 1.25f;
 
         WireframeVobs = false;
         WireframeWorld = false;

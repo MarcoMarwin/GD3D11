@@ -652,6 +652,16 @@ XRESULT GSky::RenderSky() {
     AtmosphereCB.AC_LowCloudDistanceScale = rendererSettings.DynamicCloudDistance;
     AtmosphereCB.AC_LowCloudSunLight = rendererSettings.DynamicCloudSunLight;
     AtmosphereCB.AC_LowCloudPad0 = Engine::GAPI->GetDynamicCloudVisibility();
+    if ( snowCoverEnabled && !isIndoorWorld && snowAccumulation > 0.001f ) {
+        const auto& snowHeat = Engine::GAPI->GetSnowHeatSources();
+        for ( size_t i = 0; i < GothicAPI::MAX_SNOW_HEAT_SOURCES; ++i ) {
+            AtmosphereCB.AC_SnowHeat[i] = snowHeat[i];
+        }
+    } else {
+        for ( size_t i = 0; i < GothicAPI::MAX_SNOW_HEAT_SOURCES; ++i ) {
+            AtmosphereCB.AC_SnowHeat[i] = float4{};
+        }
+    }
 
     //Engine::GraphicsEngine->DrawSky();
 

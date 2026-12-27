@@ -18,7 +18,7 @@ cbuffer RefractionInfo : register(b2)
     float RI_Time;
     float RI_Pad1;
     float3 RI_CameraPosition;
-    float RI_Pad2;
+    float RI_CloudBaseHeight;
     float4x4 RI_ViewProj;
     float4x4 RI_InvViewProj;
 };
@@ -1388,10 +1388,21 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             }
         }
 
-        // Project the reflected sky/cloud direction from the camera so cloud reflections keep exact
-        // vertical proportions at any camera altitude without downward parallax stretch (foreground
-        // terrain/island occlusion is already tested from Input.vWorldPosition directly above).
-        float3 farSkyPos = RI_CameraPosition + skyDir * 100000.0f;
+        // Intersect the reflected water ray against the 3D LowCloud altitude (including the same
+        // Earth-curvature horizon drop used by ComputeWorldLowCloudVolumeWithSteps) so clouds on screen
+        // reflect with true 3D parallax instead of sliding upward as camera altitude changes.
+        float lcHeightScale = max(0.35f, AC_LowCloudHeightScale);
+        float lcDistScale = max(0.45f, AC_LowCloudDistanceScale);
+        float cloudLayerY = RI_CloudBaseHeight + 2600.0f * lcHeightScale;
+        float cloudDeltaY = max(cloudLayerY - Input.vWorldPosition.y, 1200.0f * lcHeightScale);
+        float maxCloudRayDist = 84000.0f * lcDistScale;
+        float tCloud = min(cloudDeltaY / max(skyDir.y, 0.002f), maxCloudRayDist);
+        float hitCamDist = length((Input.vWorldPosition + skyDir * tCloud) - RI_CameraPosition);
+        float horizonFactor = saturate(max(hitCamDist - 16000.0f * lcDistScale, 0.0f) / (68000.0f * lcDistScale));
+        float dropAtHit = horizonFactor * horizonFactor * 4200.0f * lcHeightScale;
+        float droppedLayerY = max(cloudLayerY - dropAtHit, Input.vWorldPosition.y + 400.0f * lcHeightScale);
+        tCloud = clamp((droppedLayerY - Input.vWorldPosition.y) / max(skyDir.y, 0.002f), 800.0f, maxCloudRayDist);
+        float3 farSkyPos = Input.vWorldPosition + skyDir * tCloud;
         float4 qFar = mul(float4(farSkyPos, 1.0f), RI_ViewProj);
         if (qFar.w > 0.001f)
         {

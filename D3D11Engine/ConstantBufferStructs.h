@@ -602,7 +602,9 @@ struct AtmosphereConstantBuffer {
     float4 AC_MoonScreenPos;
     XMFLOAT4X4 AC_RainViewProjFar;
     float4 AC_RainFarParams;
+    float4 AC_SnowHeat[8]; // xyz = world pos, w = melt radius (cm); packed front, trailing w == 0
 };
+static_assert( sizeof( AtmosphereConstantBuffer ) % 16 == 0 );
 
 struct CASConstantBuffer {
     FfxUInt32x4 const0;  // CasSetup output

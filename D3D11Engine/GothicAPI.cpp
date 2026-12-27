@@ -483,15 +483,21 @@ bool IsLegacyWaterRingTexture( zCTexture* texture ) {
         return HasTextureNamePrefix( texture, "fire_" );
     }
 
-    bool IsPfxFlameVisual( zCParticleFX* particle, zCParticleEmitter* emitter ) {
+    bool IsPfxFlameVisual( zCParticleFX* particle, zCParticleEmitter* emitter, bool excludeHumanBurn = false ) {
         if ( !particle || !emitter )
             return false;
 
-        if ( IsPfxFlameTexture( emitter->GetBaseVisTexture() ) )
+        auto matchesTex = [excludeHumanBurn]( zCTexture* tex ) {
+            if ( !IsPfxFlameTexture( tex ) )
+                return false;
+            return !excludeHumanBurn || !HasTextureNamePrefix( tex, "humanburn" );
+        };
+
+        if ( matchesTex( emitter->GetBaseVisTexture() ) )
             return true;
 
         if ( zTParticle* firstParticle = particle->GetFirstParticle() ) {
-            return IsPfxFlameTexture( emitter->GetVisTexture( firstParticle ) );
+            return matchesTex( emitter->GetVisTexture( firstParticle ) );
         }
 
         return false;
@@ -2082,6 +2088,10 @@ void GothicAPI::ResetVobs() {
     PointlightAnimatedVobCasters.clear();
     ActorWeatherStates.clear();
     ActorWeatherUpdateSerial = 0;
+    SnowHeatSources.clear();
+    SnowHeatOut.fill( float4{} );
+    SnowHeatScanAccum = 0.0f;
+    SnowHeatNeedsSeed = true;
     PrecipitationStateInitialized = false;
     SmoothedPrecipitationWeight = 0.0f;
     SnowWeatherBlend = 0.0f;
@@ -2281,6 +2291,10 @@ SnowAccumulation = 0.0f;
 SnowMeltDelayElapsed = 0.0f;
 SnowThawingActive = false;
 DynamicCloudRecoveryFade = 1.0f;
+SnowHeatSources.clear();
+SnowHeatOut.fill( float4{} );
+SnowHeatScanAccum = 0.0f;
+SnowHeatNeedsSeed = true;
 ++WorldLoadSerial;
 FootprintActors.clear();
 PendingFootprintStamps.clear();
@@ -3370,6 +3384,9 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
         WaterDisplacementWakes.end() );
     ActorWeatherStates.erase( vob );
     FootprintActors.erase( vob );
+    if ( !SnowHeatSources.empty() ) {
+        SnowHeatSources.erase( vob );
+    }
 
     if ( Engine::GraphicsEngine ) {
         Engine::GraphicsEngine->OnVobRemovedFromWorld( vob );
@@ -4694,6 +4711,9 @@ void GothicAPI::OnParticleFXDeleted( zCParticleFX* pfx ) {
     while ( i < end ) {
         zCVob* pfxVob = ParticleEffectVobs[i];
         if ( pfxVob->GetVisual() == reinterpret_cast<zCVisual*>(pfx) ) {
+            if ( !SnowHeatSources.empty() ) {
+                SnowHeatSources.erase( pfxVob );
+            }
             DestroyParticleEffect( ParticleEffectVobs[i] );
             ParticleEffectVobs[i] = ParticleEffectVobs.back();
             ParticleEffectVobs.pop_back();
@@ -11109,6 +11129,7 @@ void GothicAPI::UpdatePrecipitationState() {
             ++WeatherTimeJumpSerial;
         }
         ActorWeatherStates.clear();
+        UpdateSnowHeatSources( 0.0f );
         return;
     }
 
@@ -11172,6 +11193,7 @@ void GothicAPI::UpdatePrecipitationState() {
             }
             PrecipitationStateInitialized = true;
         }
+        UpdateSnowHeatSources( dt );
         return;
     }
 
@@ -11393,7 +11415,11 @@ void GothicAPI::UpdatePrecipitationState() {
             actorJumpSeconds = clock.DeltaDays * 24.0f * 100.0f;
         }
 
+        if ( fullRecompute ) {
+            SnowHeatNeedsSeed = true;
+        }
         UpdateActorWeatherStates( (std::max)( dt, actorJumpSeconds ), true );
+        UpdateSnowHeatSources( (std::max)( dt, actorJumpSeconds ) );
         return;
     }
 
@@ -11422,6 +11448,228 @@ void GothicAPI::UpdatePrecipitationState() {
 
     stepGroundWeather( deltaDays, SmoothedPrecipitationWeight, SnowWeatherBlend );
     UpdateActorWeatherStates( dt, false );
+    UpdateSnowHeatSources( dt );
+}
+
+void GothicAPI::UpdateSnowHeatSources( float dt ) {
+    const bool indoorWorld = LoadedWorldInfo && LoadedWorldInfo->BspTree
+        && LoadedWorldInfo->BspTree->GetBspTreeMode() == zBSP_MODE_INDOOR;
+    if ( !LoadedWorldInfo || !LoadedWorldInfo->MainWorld || indoorWorld || GetSnowAccumulation() <= 0.001f ) {
+        if ( !SnowHeatSources.empty() ) {
+            SnowHeatSources.clear();
+        }
+        SnowHeatOut.fill( float4{} );
+        SnowHeatScanAccum = 0.0f;
+        SnowHeatNeedsSeed = true;
+        return;
+    }
+
+    const XMFLOAT3 camPos = GetCameraPosition();
+    constexpr float kMaxHeatDist = 4500.0f;
+    constexpr float kMaxHeatDistSq = kMaxHeatDist * kMaxHeatDist;
+    constexpr float kMoveTolSq = 4.0f; // > 2 cm marks carried/moving flames
+    constexpr float kSeedNearDistSq = 1200.0f * 1200.0f;
+
+    SnowHeatScanAccum += dt;
+    const bool doScan = SnowHeatNeedsSeed || (SnowHeatScanAccum >= 0.5f);
+    if ( doScan ) {
+        SnowHeatScanAccum = 0.0f;
+        const bool seedAll = SnowHeatNeedsSeed;
+        SnowHeatNeedsSeed = false;
+
+        for ( auto& kv : SnowHeatSources ) {
+            kv.second.Active = false;
+            kv.second.SeenInScan = false;
+            kv.second.Target = 0.0f;
+        }
+
+        zCVob* playerVob = GetPlayerVob();
+        auto hasVisualClassName = []( zCVisual* visual, const char* expectedName ) {
+            if ( !visual || !expectedName ) {
+                return false;
+            }
+            for ( zCClassDef* classDef = reinterpret_cast<zCObject*>( visual )->_GetClassDef(); classDef; classDef = classDef->baseClassDef ) {
+                const char* name = classDef->className.ToChar();
+                if ( name && strcmp( name, expectedName ) == 0 ) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto isExcludedFlameVob = [&]( zCVob* vob ) {
+            for ( zCVob* current = vob; current; current = current->GetVobParent() ) {
+                if ( current == playerVob
+                    || current->IsIndoorVob()
+                    || current->As<oCNPC>()
+                    || current->As<oCVisualFX>() ) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        auto tryCullFlameVob = [&]( zCVob* vob, const char* expectedVisualClass, XMFLOAT3& outPos, float& outCamDistSq ) {
+            if ( !vob || !vob->GetShowVisual() ) {
+                return false;
+            }
+            zCVisual* visual = vob->GetVisual();
+            if ( !hasVisualClassName( visual, expectedVisualClass ) ) {
+                return false;
+            }
+            const XMFLOAT3 pos = vob->GetPositionWorld();
+            const float cdx = pos.x - camPos.x;
+            const float cdy = pos.y - camPos.y;
+            const float cdz = pos.z - camPos.z;
+            const float camDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
+            if ( camDistSq > kMaxHeatDistSq || isExcludedFlameVob( vob ) ) {
+                return false;
+            }
+            outPos = pos;
+            outCamDistSq = camDistSq;
+            return true;
+        };
+
+        auto registerFlame = [&]( zCVob* vob, const XMFLOAT3& pos, float camDistSq ) {
+            const zTBBox3D bbox = vob->GetBBox();
+            const float horizExtent = std::max(
+                std::abs( bbox.Max.x - bbox.Min.x ),
+                std::abs( bbox.Max.z - bbox.Min.z ) );
+            const float targetRadius = std::clamp( horizExtent * 1.15f, 30.0f, 195.0f );
+
+            // Avoid burning two of the 8 GPU slots when a campfire has both a PFX and a TGA decal at the same spot.
+            for ( const auto& kv : SnowHeatSources ) {
+                if ( kv.first == vob || !kv.second.Active ) {
+                    continue;
+                }
+                const float dx = kv.second.LastPos.x - pos.x;
+                const float dy = kv.second.LastPos.y - pos.y;
+                const float dz = kv.second.LastPos.z - pos.z;
+                if ( dx * dx + dy * dy + dz * dz <= 2500.0f ) {
+                    return;
+                }
+            }
+
+            auto [it, inserted] = SnowHeatSources.try_emplace( vob );
+            SnowHeatSourceState& state = it->second;
+            state.SeenInScan = true;
+            if ( inserted ) {
+                state.InitialPos = pos;
+                state.LastPos = pos;
+                state.Moved = false;
+                // Already-burning campfires loaded or approached from afar start melted immediately;
+                // newly lit fires nearby melt the surrounding snow smoothly.
+                state.Radius = (seedAll || camDistSq > kSeedNearDistSq) ? targetRadius : 0.0f;
+            } else {
+                const float mdx = pos.x - state.InitialPos.x;
+                const float mdy = pos.y - state.InitialPos.y;
+                const float mdz = pos.z - state.InitialPos.z;
+                if ( mdx * mdx + mdy * mdy + mdz * mdz > kMoveTolSq ) {
+                    state.Moved = true;
+                }
+                state.LastPos = pos;
+            }
+
+            if ( state.Moved ) {
+                state.Active = false;
+                state.Target = 0.0f;
+                state.Radius = 0.0f;
+            } else {
+                state.Active = true;
+                state.Target = targetRadius;
+                state.PeakTarget = std::max( state.PeakTarget, targetRadius );
+            }
+        };
+
+        for ( zCVob* vob : ParticleEffectVobs ) {
+            XMFLOAT3 pos = {};
+            float camDistSq = 0.0f;
+            if ( !tryCullFlameVob( vob, "zCParticleFX", pos, camDistSq ) ) {
+                continue;
+            }
+            zCParticleFX* particle = reinterpret_cast<zCParticleFX*>( vob->GetVisual() );
+            zCParticleEmitter* emitter = particle->GetEmitter();
+            if ( !particle->GetFirstParticle() || !IsPfxFlameVisual( particle, emitter, true ) ) {
+                continue;
+            }
+            registerFlame( vob, pos, camDistSq );
+        }
+
+        for ( zCVob* vob : DecalVobs ) {
+            XMFLOAT3 pos = {};
+            float camDistSq = 0.0f;
+            if ( !tryCullFlameVob( vob, "zCDecal", pos, camDistSq ) ) {
+                continue;
+            }
+            zCDecal* decal = reinterpret_cast<zCDecal*>( vob->GetVisual() );
+            DecalSettings* settings = decal->GetDecalSettings();
+            zCMaterial* material = settings ? settings->DecalMaterial : nullptr;
+            zCTexture* texture = material ? material->GetTexture() : nullptr;
+            if ( !IsTgaFlameTexture( texture ) ) {
+                continue;
+            }
+            registerFlame( vob, pos, camDistSq );
+        }
+    }
+
+    // Integrate melt/freeze progression every frame and pack the closest 8 active heat sources.
+    struct RankedHeatSource {
+        float distSq;
+        XMFLOAT3 pos;
+        float radius;
+    };
+    std::array<RankedHeatSource, MAX_SNOW_HEAT_SOURCES> topSources = {};
+    size_t topCount = 0;
+
+    for ( auto it = SnowHeatSources.begin(); it != SnowHeatSources.end(); ) {
+        SnowHeatSourceState& state = it->second;
+        if ( state.Moved || !state.Active ) {
+            const float coolRate = std::max( state.PeakTarget, 30.0f ) / 25.0f;
+            state.Radius = std::max( 0.0f, state.Radius - coolRate * dt );
+            if ( state.Radius <= 0.5f && (!state.Moved || !state.SeenInScan) ) {
+                it = SnowHeatSources.erase( it );
+                continue;
+            }
+        } else if ( dt > 0.0f ) {
+            const float meltRate = std::max( state.Target, 30.0f ) / 12.0f;
+            if ( state.Radius < state.Target ) {
+                state.Radius = std::min( state.Target, state.Radius + meltRate * dt );
+            } else if ( state.Radius > state.Target ) {
+                const float coolRate = std::max( state.PeakTarget, 30.0f ) / 25.0f;
+                state.Radius = std::max( state.Target, state.Radius - coolRate * dt );
+            }
+        }
+
+        if ( state.Radius > 1.0f ) {
+            const float dx = state.LastPos.x - camPos.x;
+            const float dy = state.LastPos.y - camPos.y;
+            const float dz = state.LastPos.z - camPos.z;
+            const float distSq = dx * dx + dy * dy + dz * dz;
+            if ( distSq <= kMaxHeatDistSq ) {
+                if ( topCount < MAX_SNOW_HEAT_SOURCES || distSq < topSources[topCount - 1].distSq ) {
+                    size_t insertPos = (topCount < MAX_SNOW_HEAT_SOURCES) ? topCount : (MAX_SNOW_HEAT_SOURCES - 1);
+                    while ( insertPos > 0 && distSq < topSources[insertPos - 1].distSq ) {
+                        if ( insertPos < MAX_SNOW_HEAT_SOURCES ) {
+                            topSources[insertPos] = topSources[insertPos - 1];
+                        }
+                        --insertPos;
+                    }
+                    topSources[insertPos] = { distSq, state.LastPos, state.Radius };
+                    if ( topCount < MAX_SNOW_HEAT_SOURCES ) {
+                        ++topCount;
+                    }
+                }
+            }
+        }
+        ++it;
+    }
+
+    for ( size_t i = 0; i < MAX_SNOW_HEAT_SOURCES; ++i ) {
+        if ( i < topCount ) {
+            SnowHeatOut[i] = float4( topSources[i].pos.x, topSources[i].pos.y, topSources[i].pos.z, topSources[i].radius );
+        } else {
+            SnowHeatOut[i] = float4{};
+        }
+    }
 }
 
 void GothicAPI::SubmitActorExposureResults( zCVob* const* vobs, const float* exposures, size_t count ) {

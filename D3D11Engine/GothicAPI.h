@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pch.h"
+#include <array>
 #include <atomic>
 #include <mutex>
 #include "AlignedAllocator.h"
@@ -825,6 +826,11 @@ public:
         return RendererState.RendererSettings.GetEffectivePermanentSnowCover() ? 1.0f : SnowAccumulation;
     }
 
+    static constexpr size_t MAX_SNOW_HEAT_SOURCES = 8;
+
+    /** Returns up to 8 active outdoor heat sources (xyz = pos, w = melt radius in cm), front-packed. */
+    const std::array<float4, MAX_SNOW_HEAT_SOURCES>& GetSnowHeatSources() const { return SnowHeatOut; }
+
     /** Returns smooth post-rain/post-snow visibility fade [0..1] for distant low clouds. */
     float GetDynamicCloudVisibility() const { return DynamicCloudRecoveryFade; }
 
@@ -1301,6 +1307,22 @@ private:
     std::unordered_map<const zCVob*, ActorWeatherState> ActorWeatherStates;
     uint64_t ActorWeatherUpdateSerial = 0;
     void UpdateActorWeatherStates( float dt, bool snapToTimeJump = false );
+
+    struct SnowHeatSourceState {
+        XMFLOAT3 InitialPos = { 0.0f, 0.0f, 0.0f };
+        XMFLOAT3 LastPos = { 0.0f, 0.0f, 0.0f };
+        float Radius = 0.0f;
+        float Target = 0.0f;
+        float PeakTarget = 30.0f;
+        bool Active = false;
+        bool Moved = false;
+        bool SeenInScan = false;
+    };
+    std::unordered_map<const zCVob*, SnowHeatSourceState> SnowHeatSources;
+    std::array<float4, MAX_SNOW_HEAT_SOURCES> SnowHeatOut = {};
+    float SnowHeatScanAccum = 0.0f;
+    bool SnowHeatNeedsSeed = true;
+    void UpdateSnowHeatSources( float dt );
 
     bool _canRain;
 

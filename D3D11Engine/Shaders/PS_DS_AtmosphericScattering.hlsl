@@ -196,8 +196,10 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
         PLS_DecodeNpcWeather(gb3.z, npcSnow, npcWet);
     }
     float3 preSnowDiffuse = diffuse.rgb;
+    float snowHeatMelt = (AC_SnowAccumulation > 0.001f && npcMaterial <= 0.5f)
+        ? AC_ComputeSnowHeatMelt( wsPosition ) : 0.0f;
     float effectiveSnowAccumulation = AC_SnowAccumulation * ((npcMaterial <= 0.5f)
-        ? PLS_GetWaterSurfaceSnowFactor( TX_WaterSurfaceHeight, AC_WaterSurfaceMapping, wsPosition ) : 1.0f);
+        ? PLS_GetWaterSurfaceSnowFactor( TX_WaterSurfaceHeight, AC_WaterSurfaceMapping, wsPosition ) * (1.0f - snowHeatMelt) : 1.0f);
     float snowCover = 0.0f;
     diffuse.rgb = PLS_ApplyWinterSnowCover(
         TX_RainShadowmap, SS_Comp, SQ_RainViewProj,

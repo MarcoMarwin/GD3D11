@@ -9004,6 +9004,7 @@ void D3D11GraphicsEngine::DrawWaterSurfaces(
         ricb.RI_ViewportSize = float2( Resolution.x, Resolution.y );
         ricb.RI_Time = Engine::GAPI->GetTimeSeconds();
         ricb.RI_CameraPosition = float3( Engine::GAPI->GetCameraPosition() );
+        ricb.RI_Pad2 = Engine::GAPI->GetRendererState().RendererSettings.FogHeight;
         UpdateRefractionViewProjection( ricb );
 
         ActivePS->GetBuffer( "RefractionInfo" ).Update( &ricb ).Bind();
