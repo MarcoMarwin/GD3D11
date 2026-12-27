@@ -11558,7 +11558,8 @@ void GothicAPI::UpdateSnowHeatSources( float dt ) {
 
             // Use the actual flame/light VOB position instead of shadow-cubemap height offsets
             // (which lift fireplace anchors +100 cm above cauldrons and away from the snow).
-            XMFLOAT3 pos = info->GetEffectivePositionWorld();
+            const float3 effPos = info->GetEffectivePositionWorld();
+            XMFLOAT3 pos( effPos.x, effPos.y, effPos.z );
             if ( info->IsRendererLight ) {
                 bool hasFlamePos = false;
                 for ( const RendererLightFlameVisual& fv : info->RendererLightFlameVisuals ) {
