@@ -3384,8 +3384,11 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
         WaterDisplacementWakes.end() );
     ActorWeatherStates.erase( vob );
     FootprintActors.erase( vob );
-    if ( !SnowHeatSources.empty() ) {
-        SnowHeatSources.erase( vob );
+    if ( !SnowHeatSources.empty() && !VobLightMap.empty() ) {
+        auto lit = VobLightMap.find( reinterpret_cast<zCVobLight*>( vob ) );
+        if ( lit != VobLightMap.end() ) {
+            SnowHeatSources.erase( lit->second );
+        }
     }
 
     if ( Engine::GraphicsEngine ) {
@@ -3692,7 +3695,12 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
     }
 
     // delete light info, if valid
-    if ( li ) delete li;
+    if ( li ) {
+        if ( !SnowHeatSources.empty() ) {
+            SnowHeatSources.erase( li );
+        }
+        delete li;
+    }
 
     // Removal only invalidates renderer-owned raw-pointer caches. Revalidating
     // every remaining window here is both unnecessary and unsafe while Gothic
@@ -4711,9 +4719,6 @@ void GothicAPI::OnParticleFXDeleted( zCParticleFX* pfx ) {
     while ( i < end ) {
         zCVob* pfxVob = ParticleEffectVobs[i];
         if ( pfxVob->GetVisual() == reinterpret_cast<zCVisual*>(pfx) ) {
-            if ( !SnowHeatSources.empty() ) {
-                SnowHeatSources.erase( pfxVob );
-            }
             DestroyParticleEffect( ParticleEffectVobs[i] );
             ParticleEffectVobs[i] = ParticleEffectVobs.back();
             ParticleEffectVobs.pop_back();
@@ -6736,6 +6741,10 @@ void GothicAPI::ConfigureCityWindows() {
 }
 
 void GothicAPI::ConfigureAllPointlightShadowSources() {
+    SnowHeatSources.clear();
+    SnowHeatOut.fill( float4{} );
+    SnowHeatScanAccum = 0.0f;
+    SnowHeatNeedsSeed = true;
     constexpr float LINK_RADIUS = 150.0f;
     constexpr float LINK_RADIUS_SQ = LINK_RADIUS * LINK_RADIUS;
     constexpr float PARTICLE_FLAME_HEIGHT_OFFSET = 25.0f;
@@ -8229,10 +8238,35 @@ void GothicAPI::RefreshAvailableNormalmapsCache() {
         }
     }
 
-    // 3. Check filesystem replacement roots by priority tier (remaster > gd3d11 > system\replacements),
-    // matching MyDirectDrawSurface7::LoadAdditionalResources exactly:
-    // only normalmaps_0, normalmaps_1, ... and normalmaps_<gameName>, matched against
-    // loaded textures of the active mod when resident textures are present.
+    const std::string& gameName = GetGameName();
+
+    // 3. Priority 1: Check VDFS roots (.mod / .vdf) first, matching MyDirectDrawSurface7::LoadAdditionalResources.
+    static const char* const kVdfsRoots[] = {
+        "\\_work\\data\\textures\\replacements\\",
+        "\\_work\\data\\replacements\\"
+    };
+    for ( const std::string& texName : textureNames ) {
+        for ( const char* vdfsRoot : kVdfsRoots ) {
+            const std::string packGamePath = std::string( vdfsRoot ) + "normalmaps_" + gameName + "\\" + texName + "_normal.dds";
+            if ( auto f = zFILE_VDFS::Create( packGamePath.c_str() ); f && f->Exists() ) {
+                m_HasAvailableNormalmaps = true;
+                return;
+            }
+            const std::string pack0Path = std::string( vdfsRoot ) + "normalmaps_0\\" + texName + "_normal.dds";
+            if ( auto f = zFILE_VDFS::Create( pack0Path.c_str() ); f && f->Exists() ) {
+                m_HasAvailableNormalmaps = true;
+                return;
+            }
+            const std::string directPath = std::string( vdfsRoot ) + texName + "_normal.dds";
+            if ( auto f = zFILE_VDFS::Create( directPath.c_str() ); f && f->Exists() ) {
+                m_HasAvailableNormalmaps = true;
+                return;
+            }
+        }
+    }
+
+    // 4. Fallback: Check loose filesystem replacement roots by tier (remaster > gd3d11 > system\replacements)
+    // without letting an empty/partial folder in an earlier tier mask later tiers.
     static const char* const kPrio1Roots[] = {
         "system\\remaster\\textures\\replacements\\",
         "system\\remaster\\replacements\\"
@@ -8245,7 +8279,6 @@ void GothicAPI::RefreshAvailableNormalmapsCache() {
         "system\\replacements\\"
     };
 
-    const std::string& gameName = GetGameName();
     auto collectFolderNormalmaps = [&]( const std::string& folderPath, std::vector<std::string>& outNames ) -> bool {
         WIN32_FIND_DATAA fileData;
         HANDLE hFile = FindFirstFileA( (folderPath + "\\*_normal.dds").c_str(), &fileData );
@@ -8271,24 +8304,37 @@ void GothicAPI::RefreshAvailableNormalmapsCache() {
         return foundAny;
     };
 
-    auto tierHasAnyReplacementPack = [&]( const char* const* roots, size_t rootCount ) -> bool {
+    auto checkTierNormalmaps = [&]( const char* const* roots, size_t rootCount ) -> bool {
+        bool anyRootExists = false;
         for ( size_t r = 0; r < rootCount; r++ ) {
-            for ( const char* prefix : { "normalmaps_", "displacementmaps_" } ) {
-                if ( Toolbox::FolderExists( std::string( roots[r] ) + prefix + "0" )
-                    || Toolbox::FolderExists( std::string( roots[r] ) + prefix + gameName ) ) {
+            if ( Toolbox::FolderExists( roots[r] ) ) {
+                anyRootExists = true;
+                break;
+            }
+        }
+        if ( !anyRootExists ) {
+            return false;
+        }
+
+        std::vector<std::string> availableStems;
+        for ( size_t r = 0; r < rootCount; r++ ) {
+            if ( !Toolbox::FolderExists( roots[r] ) ) {
+                continue;
+            }
+            const std::string folder = std::string( roots[r] ) + "normalmaps_" + gameName;
+            if ( Toolbox::FolderExists( folder ) ) {
+                if ( collectFolderNormalmaps( folder, availableStems ) && lowerTextureNames.empty() ) {
                     return true;
                 }
             }
         }
-        return false;
-    };
-
-    auto checkTierNormalmaps = [&]( const char* const* roots, size_t rootCount ) -> bool {
-        std::vector<std::string> availableStems;
         for ( int j = 0;; ++j ) {
             bool anyFolderExists = false;
             const std::string suffix = std::to_string( j );
             for ( size_t r = 0; r < rootCount; r++ ) {
+                if ( !Toolbox::FolderExists( roots[r] ) ) {
+                    continue;
+                }
                 const std::string folder = std::string( roots[r] ) + "normalmaps_" + suffix;
                 if ( !Toolbox::FolderExists( folder ) ) {
                     continue;
@@ -8300,14 +8346,6 @@ void GothicAPI::RefreshAvailableNormalmapsCache() {
             }
             if ( !anyFolderExists ) {
                 break;
-            }
-        }
-        for ( size_t r = 0; r < rootCount; r++ ) {
-            const std::string folder = std::string( roots[r] ) + "normalmaps_" + gameName;
-            if ( Toolbox::FolderExists( folder ) ) {
-                if ( collectFolderNormalmaps( folder, availableStems ) && lowerTextureNames.empty() ) {
-                    return true;
-                }
             }
         }
         if ( availableStems.empty() ) {
@@ -8326,44 +8364,11 @@ void GothicAPI::RefreshAvailableNormalmapsCache() {
         return false;
     };
 
-    if ( tierHasAnyReplacementPack( kPrio1Roots, std::size( kPrio1Roots ) ) ) {
-        m_HasAvailableNormalmaps = checkTierNormalmaps( kPrio1Roots, std::size( kPrio1Roots ) );
+    if ( checkTierNormalmaps( kPrio1Roots, std::size( kPrio1Roots ) )
+        || checkTierNormalmaps( kPrio2Roots, std::size( kPrio2Roots ) )
+        || checkTierNormalmaps( kPrio3Roots, std::size( kPrio3Roots ) ) ) {
+        m_HasAvailableNormalmaps = true;
         return;
-    }
-
-    if ( tierHasAnyReplacementPack( kPrio2Roots, std::size( kPrio2Roots ) ) ) {
-        m_HasAvailableNormalmaps = checkTierNormalmaps( kPrio2Roots, std::size( kPrio2Roots ) );
-        return;
-    }
-
-    if ( tierHasAnyReplacementPack( kPrio3Roots, std::size( kPrio3Roots ) ) ) {
-        m_HasAvailableNormalmaps = checkTierNormalmaps( kPrio3Roots, std::size( kPrio3Roots ) );
-        return;
-    }
-
-    // 4. Fallback: check VDFS roots for any resident texture if normalmaps were disabled at load time.
-    static const char* const kVdfsRoots[] = {
-        "\\_work\\data\\textures\\replacements\\",
-        "\\_work\\data\\replacements\\"
-    };
-    for ( const std::string& texName : textureNames ) {
-        for ( const char* vdfsRoot : kVdfsRoots ) {
-            const std::string directPath = std::string( vdfsRoot ) + texName + "_normal.dds";
-            if ( auto f = zFILE_VDFS::Create( directPath.c_str() ); f && f->Exists() ) {
-                m_HasAvailableNormalmaps = true;
-                return;
-            }
-            const std::string pack0Path = std::string( vdfsRoot ) + "normalmaps_0\\" + texName + "_normal.dds";
-            if ( auto f = zFILE_VDFS::Create( pack0Path.c_str() ); f && f->Exists() ) {
-                m_HasAvailableNormalmaps = true;
-                return;
-            }
-            const std::string packGamePath = std::string( vdfsRoot ) + "normalmaps_" + gameName + "\\" + texName + "_normal.dds";
-            if ( auto f = zFILE_VDFS::Create( packGamePath.c_str() ); f && f->Exists() ) {
-                m_HasAvailableNormalmaps = true;
-                return;
-            }
-        }
     }
 
     m_HasAvailableNormalmaps = false;
@@ -11467,7 +11472,10 @@ void GothicAPI::UpdateSnowHeatSources( float dt ) {
     const XMFLOAT3 camPos = GetCameraPosition();
     constexpr float kMaxHeatDist = 4500.0f;
     constexpr float kMaxHeatDistSq = kMaxHeatDist * kMaxHeatDist;
-    constexpr float kMoveTolSq = 4.0f; // > 2 cm marks carried/moving flames
+    constexpr float kFireNearXZ = 80.0f;
+    constexpr float kFireNearXZSq = kFireNearXZ * kFireNearXZ;
+    constexpr float kFireNearY = 160.0f;
+    constexpr float kMoveTolSq = 4.0f; // > 2 cm marks carried/moving lights
     constexpr float kSeedNearDistSq = 1200.0f * 1200.0f;
 
     SnowHeatScanAccum += dt;
@@ -11483,23 +11491,38 @@ void GothicAPI::UpdateSnowHeatSources( float dt ) {
             kv.second.Target = 0.0f;
         }
 
-        zCVob* playerVob = GetPlayerVob();
-        auto hasVisualClassName = []( zCVisual* visual, const char* expectedName ) {
-            if ( !visual || !expectedName ) {
-                return false;
+        // Collect nearby particle-effect positions once per 0.5s scan (Kirides NearFire check for VobLightMap).
+        std::vector<XMFLOAT3> fireParticles;
+        fireParticles.reserve( 32 );
+        constexpr float kPfxCullDistSq = (kMaxHeatDist + kFireNearXZ) * (kMaxHeatDist + kFireNearXZ);
+        for ( zCVob* vob : ParticleEffectVobs ) {
+            if ( !vob || !vob->GetVisual() ) {
+                continue;
             }
-            for ( zCClassDef* classDef = reinterpret_cast<zCObject*>( visual )->_GetClassDef(); classDef; classDef = classDef->baseClassDef ) {
-                const char* name = classDef->className.ToChar();
-                if ( name && strcmp( name, expectedName ) == 0 ) {
+            const XMFLOAT3 pos = vob->GetPositionWorld();
+            const float dx = pos.x - camPos.x;
+            const float dy = pos.y - camPos.y;
+            const float dz = pos.z - camPos.z;
+            if ( dx * dx + dy * dy + dz * dz <= kPfxCullDistSq ) {
+                fireParticles.push_back( pos );
+            }
+        }
+
+        auto nearFirePfx = [&]( const XMFLOAT3& p ) {
+            for ( const XMFLOAT3& fp : fireParticles ) {
+                const float dx = fp.x - p.x;
+                const float dz = fp.z - p.z;
+                if ( dx * dx + dz * dz <= kFireNearXZSq && fabsf( fp.y - p.y ) <= kFireNearY ) {
                     return true;
                 }
             }
             return false;
         };
-        auto isExcludedFlameVob = [&]( zCVob* vob ) {
+
+        zCVob* playerVob = GetPlayerVob();
+        auto isNpcOrVfxVob = [&]( zCVob* vob ) {
             for ( zCVob* current = vob; current; current = current->GetVobParent() ) {
                 if ( current == playerVob
-                    || current->IsIndoorVob()
                     || current->As<oCNPC>()
                     || current->As<oCVisualFX>() ) {
                     return true;
@@ -11508,37 +11531,77 @@ void GothicAPI::UpdateSnowHeatSources( float dt ) {
             return false;
         };
 
-        auto tryCullFlameVob = [&]( zCVob* vob, const char* expectedVisualClass, XMFLOAT3& outPos, float& outCamDistSq ) {
-            if ( !vob || !vob->GetShowVisual() ) {
-                return false;
+        auto isWarmLightColor = []( DWORD color ) {
+            const unsigned int r = (color >> 16) & 0xFFu;
+            const unsigned int g = (color >> 8) & 0xFFu;
+            const unsigned int b = color & 0xFFu;
+            return r >= 110u && g >= 35u
+                && r * 100u >= g * 103u
+                && g * 100u >= b * 112u
+                && r * 100u >= b * 145u;
+        };
+
+        auto processHeatLight = [&]( const VobLightInfo* info, bool hasPfxFlame, bool requirePfxProximity ) {
+            if ( !info || info->IsIndoorVob || info->IsVisualFXLight || !info->IsEffectivelyEnabled() ) {
+                return;
             }
-            zCVisual* visual = vob->GetVisual();
-            if ( !hasVisualClassName( visual, expectedVisualClass ) ) {
-                return false;
+            if ( !info->IsRendererLight && !info->Vob ) {
+                return;
             }
-            const XMFLOAT3 pos = vob->GetPositionWorld();
+            if ( requirePfxProximity && !isWarmLightColor( info->GetEffectiveLightColor() ) ) {
+                return;
+            }
+            const float range = info->GetEffectiveLightRange();
+            if ( range <= 1.0f || range > 4000.0f ) {
+                return;
+            }
+
+            // Use the actual flame/light VOB position instead of shadow-cubemap height offsets
+            // (which lift fireplace anchors +100 cm above cauldrons and away from the snow).
+            XMFLOAT3 pos = info->GetEffectivePositionWorld();
+            if ( info->IsRendererLight ) {
+                bool hasFlamePos = false;
+                for ( const RendererLightFlameVisual& fv : info->RendererLightFlameVisuals ) {
+                    if ( fv.Vob ) {
+                        const XMFLOAT3 fpos = fv.Vob->GetPositionWorld();
+                        if ( !hasFlamePos || fpos.y < pos.y ) {
+                            pos = fpos;
+                            hasFlamePos = true;
+                        }
+                    }
+                }
+                if ( !hasFlamePos && info->RendererLightAnchorVob ) {
+                    pos = info->RendererLightAnchorVob->GetPositionWorld();
+                }
+            } else if ( info->Vob ) {
+                pos = info->Vob->GetPositionWorld();
+            }
             const float cdx = pos.x - camPos.x;
             const float cdy = pos.y - camPos.y;
             const float cdz = pos.z - camPos.z;
             const float camDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
-            if ( camDistSq > kMaxHeatDistSq || isExcludedFlameVob( vob ) ) {
-                return false;
+            if ( camDistSq > kMaxHeatDistSq ) {
+                return;
             }
-            outPos = pos;
-            outCamDistSq = camDistSq;
-            return true;
-        };
 
-        auto registerFlame = [&]( zCVob* vob, const XMFLOAT3& pos, float camDistSq ) {
-            const zTBBox3D bbox = vob->GetBBox();
-            const float horizExtent = std::max(
-                std::abs( bbox.Max.x - bbox.Min.x ),
-                std::abs( bbox.Max.z - bbox.Min.z ) );
-            const float targetRadius = std::clamp( horizExtent * 1.15f, 30.0f, 195.0f );
+            if ( isNpcOrVfxVob( info->IsRendererLight ? info->RendererLightAnchorVob : info->Vob )
+                || (info->IsRendererLight && isNpcOrVfxVob( info->Vob )) ) {
+                return;
+            }
 
-            // Avoid burning two of the 8 GPU slots when a campfire has both a PFX and a TGA decal at the same spot.
+            if ( requirePfxProximity && !nearFirePfx( pos ) ) {
+                return;
+            }
+
+            // PFX campfires/braziers melt cleanly outside their stone ring (110..210 cm);
+            // small TGA-only candles stay compact (45..110 cm).
+            const float targetRadius = hasPfxFlame
+                ? std::clamp( range * 0.22f, 110.0f, 210.0f )
+                : std::clamp( range * 0.14f, 45.0f, 110.0f );
+
+            // Avoid burning two GPU slots if another flame light sits at the same spot.
             for ( const auto& kv : SnowHeatSources ) {
-                if ( kv.first == vob || !kv.second.Active ) {
+                if ( kv.first == info || !kv.second.Active ) {
                     continue;
                 }
                 const float dx = kv.second.LastPos.x - pos.x;
@@ -11549,7 +11612,7 @@ void GothicAPI::UpdateSnowHeatSources( float dt ) {
                 }
             }
 
-            auto [it, inserted] = SnowHeatSources.try_emplace( vob );
+            auto [it, inserted] = SnowHeatSources.try_emplace( info );
             SnowHeatSourceState& state = it->second;
             state.SeenInScan = true;
             if ( inserted ) {
@@ -11580,34 +11643,26 @@ void GothicAPI::UpdateSnowHeatSources( float dt ) {
             }
         };
 
-        for ( zCVob* vob : ParticleEffectVobs ) {
-            XMFLOAT3 pos = {};
-            float camDistSq = 0.0f;
-            if ( !tryCullFlameVob( vob, "zCParticleFX", pos, camDistSq ) ) {
+        // 1. Renderer-managed flame lights (excludes player hand torches via !RendererLightStatic).
+        for ( const auto& rendererLight : RendererPointLights ) {
+            const VobLightInfo* info = rendererLight.get();
+            if ( !info || !info->IsRendererLight || !info->RendererLightFollowsFlameState || !info->RendererLightStatic ) {
                 continue;
             }
-            zCParticleFX* particle = reinterpret_cast<zCParticleFX*>( vob->GetVisual() );
-            zCParticleEmitter* emitter = particle->GetEmitter();
-            if ( !particle->GetFirstParticle() || !IsPfxFlameVisual( particle, emitter, true ) ) {
-                continue;
-            }
-            registerFlame( vob, pos, camDistSq );
+            const bool hasPfxFlame = std::any_of( info->RendererLightFlameVisuals.begin(), info->RendererLightFlameVisuals.end(),
+                []( const RendererLightFlameVisual& fv ) { return fv.IsParticle; } );
+            processHeatLight( info, hasPfxFlame, false );
         }
 
-        for ( zCVob* vob : DecalVobs ) {
-            XMFLOAT3 pos = {};
-            float camDistSq = 0.0f;
-            if ( !tryCullFlameVob( vob, "zCDecal", pos, camDistSq ) ) {
-                continue;
+        // 2. Remaining non-suppressed Gothic VobLights near an active particle effect.
+        if ( !fireParticles.empty() ) {
+            for ( const auto& kv : VobLightMap ) {
+                const VobLightInfo* info = kv.second;
+                if ( !info || info->IsRendererLight ) {
+                    continue;
+                }
+                processHeatLight( info, true, true );
             }
-            zCDecal* decal = reinterpret_cast<zCDecal*>( vob->GetVisual() );
-            DecalSettings* settings = decal->GetDecalSettings();
-            zCMaterial* material = settings ? settings->DecalMaterial : nullptr;
-            zCTexture* texture = material ? material->GetTexture() : nullptr;
-            if ( !IsTgaFlameTexture( texture ) ) {
-                continue;
-            }
-            registerFlame( vob, pos, camDistSq );
         }
     }
 

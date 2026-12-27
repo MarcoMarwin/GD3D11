@@ -425,7 +425,7 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
         float snowPatch = smoothstep( threshold - 0.035f, threshold + 0.035f, snowOrder );
 
         float npcCover = snowPatch * lerp( 0.50f, 0.76f, creviceCatch ) * catchMaterial;
-        float3 npcSnowAlbedo = float3( 0.89f, 0.91f, 0.93f ) * lerp( 0.93f, 1.02f, topCatch );
+        float3 npcSnowAlbedo = float3( 0.78f, 0.81f, 0.84f ) * lerp( 0.93f, 1.02f, topCatch );
         outSnowCover = npcCover;
         return lerp( diffuseColor, npcSnowAlbedo, npcCover );
     }
@@ -546,7 +546,7 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
 
     // Sculpted wind-dune & snow-grain relief shading + cool powder albedo matching landed flakes.
     float reliefTint = lerp( 0.90f, 1.0f, lerp( surfaceRelief, 1.0f, snowCover * 0.82f ) );
-    float3 snowAlbedo = float3( 0.81f, 0.83f, 0.85f ) * grainShade * reliefTint;
+    float3 snowAlbedo = float3( 0.70f, 0.73f, 0.76f ) * grainShade * reliefTint;
     outSnowCover = snowCover;
     return lerp( baseDiffuse, snowAlbedo, snowCover );
 }

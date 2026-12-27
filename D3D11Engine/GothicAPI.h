@@ -1318,7 +1318,7 @@ private:
         bool Moved = false;
         bool SeenInScan = false;
     };
-    std::unordered_map<const zCVob*, SnowHeatSourceState> SnowHeatSources;
+    std::unordered_map<const VobLightInfo*, SnowHeatSourceState> SnowHeatSources;
     std::array<float4, MAX_SNOW_HEAT_SOURCES> SnowHeatOut = {};
     float SnowHeatScanAccum = 0.0f;
     bool SnowHeatNeedsSeed = true;

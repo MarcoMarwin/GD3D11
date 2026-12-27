@@ -274,7 +274,7 @@ TextureHandle D3D11PFX_HDR::CreateBloomCompute( ID3D11ShaderResourceView* backbu
     const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
     BloomConstantBuffer cb = {};
     cb.B_Threshold = settings.BloomThreshold;
-    cb.B_Knee = 0.25f;
+    cb.B_Knee = 0.50f;
     cb.B_Intensity = settings.BloomStrength;
     cb.B_FilterRadius = 1.0f;
 

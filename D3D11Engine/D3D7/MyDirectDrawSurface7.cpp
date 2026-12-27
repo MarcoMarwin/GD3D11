@@ -144,10 +144,15 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
     D3D11Texture* nrmmapTexture = nullptr;
     D3D11Texture* displacementTexture = nullptr;
 
-    // Priority 1: system\remaster\(textures\)replacements\<pack>
-    // Priority 2: system\gd3d11\(textures\)replacements\<pack>
-    // Priority 3: system\replacements\<pack>
-    // Priority 4: VDFS \_work\data\(textures\)replacements\<pack>
+    // Priority 1: VDFS (.mod / .vdf via zFILE_VDFS; newer archive timestamp wins automatically)
+    // Priority 2: system\remaster\(textures\)replacements\<pack>
+    // Priority 3: system\gd3d11\(textures\)replacements\<pack>
+    // Priority 4: system\replacements\<pack>
+    // Checked per texture with clean fallback if a map is missing in a higher tier.
+    static const char* const kVdfsRoots[] = {
+        "\\_work\\data\\textures\\replacements\\",
+        "\\_work\\data\\replacements\\"
+    };
     static const char* const kPrio1Roots[] = {
         "system\\remaster\\textures\\replacements\\",
         "system\\remaster\\replacements\\"
@@ -159,10 +164,6 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
     static const char* const kPrio3Roots[] = {
         "system\\replacements\\"
     };
-    static const char* const kVdfsRoots[] = {
-        "\\_work\\data\\textures\\replacements\\",
-        "\\_work\\data\\replacements\\"
-    };
 
     thread_local std::string tmpFolder;
     thread_local std::string tmpFilename;
@@ -170,6 +171,9 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
     auto tryLoadFromDiskRoots = [&]( const char* const* roots, size_t rootCount, const char* packPrefix, const std::string& packSuffix, const char* fileSuffix, const char* label, D3D11Texture*& outTex, bool& outAnyFolderExists ) -> bool {
         outAnyFolderExists = false;
         for ( size_t r = 0; r < rootCount; r++ ) {
+            if ( !Toolbox::FolderExists( roots[r] ) ) {
+                continue;
+            }
             tmpFolder.clear();
             tmpFolder.append( roots[r] ).append( packPrefix ).append( packSuffix );
             if ( !Toolbox::FolderExists( tmpFolder ) ) {
@@ -187,7 +191,9 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
                 SAFE_DELETE( outTex );
                 LogWarn() << "Failed to load " << label << ": " << tmpFilename;
             }
-            return true;
+            if ( outTex != nullptr ) {
+                return true;
+            }
         }
         return false;
     };
@@ -198,13 +204,16 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
             return false;
         }
         if ( file->Open( false ) == 0 ) {
-            const auto size = file->Size();
-            std::vector<uint8_t> storage( size );
-            file->Read( storage.data(), size );
-            Engine::GraphicsEngine->CreateTexture( &outTex );
-            if ( XR_SUCCESS != outTex->Init( storage.data(), size, TextureName + fileSuffix ) ) {
-                SAFE_DELETE( outTex );
-                LogWarn() << "Failed to load " << label << ": " << vdfsPath;
+            const long size = file->Size();
+            if ( size > 0 ) {
+                std::vector<uint8_t> storage( static_cast<size_t>( size ) );
+                if ( file->Read( storage.data(), size ) >= size ) {
+                    Engine::GraphicsEngine->CreateTexture( &outTex );
+                    if ( XR_SUCCESS != outTex->Init( storage.data(), storage.size(), TextureName + fileSuffix ) ) {
+                        SAFE_DELETE( outTex );
+                        LogWarn() << "Failed to load " << label << ": " << vdfsPath;
+                    }
+                }
             }
             file->Close();
         }
@@ -213,10 +222,45 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
 
     auto tryLoadReplacementMap = [&]( const char* packPrefix, const char* fileSuffix, const char* label, D3D11Texture*& outTex ) {
         const std::string& gameName = Engine::GAPI->GetGameName();
+
+        // Priority 1: VDFS (.mod / .vdf) — mod-specific subfolder first, then _0, then root.
+        for ( const char* vdfsRoot : kVdfsRoots ) {
+            tmpFilename.clear();
+            tmpFilename.append( vdfsRoot ).append( packPrefix ).append( gameName ).append( "\\" ).append( TextureName ).append( fileSuffix );
+            if ( tryLoadFromVdfsFile( tmpFilename, fileSuffix, label, outTex ) ) {
+                return;
+            }
+            tmpFilename.clear();
+            tmpFilename.append( vdfsRoot ).append( packPrefix ).append( "0\\" ).append( TextureName ).append( fileSuffix );
+            if ( tryLoadFromVdfsFile( tmpFilename, fileSuffix, label, outTex ) ) {
+                return;
+            }
+            tmpFilename.clear();
+            tmpFilename.append( vdfsRoot ).append( TextureName ).append( fileSuffix );
+            if ( tryLoadFromVdfsFile( tmpFilename, fileSuffix, label, outTex ) ) {
+                return;
+            }
+        }
+
+        // Priority 2-4: Loose files on disk (per-texture fallback: remaster -> gd3d11 -> replacements).
         auto tryDiskTier = [&]( const char* const* roots, size_t rootCount ) -> bool {
-            int j = 0;
-            bool tierHasAnyPack = false;
-            while ( !outTex ) {
+            bool anyRootExists = false;
+            for ( size_t r = 0; r < rootCount; r++ ) {
+                if ( Toolbox::FolderExists( roots[r] ) ) {
+                    anyRootExists = true;
+                    break;
+                }
+            }
+            if ( !anyRootExists ) {
+                return false;
+            }
+
+            bool unusedFolderExists = false;
+            if ( tryLoadFromDiskRoots( roots, rootCount, packPrefix, gameName, fileSuffix, label, outTex, unusedFolderExists ) ) {
+                return true;
+            }
+
+            for ( int j = 0;; ++j ) {
                 bool anyFolderExists = false;
                 if ( tryLoadFromDiskRoots( roots, rootCount, packPrefix, std::to_string( j ), fileSuffix, label, outTex, anyFolderExists ) ) {
                     return true;
@@ -224,70 +268,17 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
                 if ( !anyFolderExists ) {
                     break;
                 }
-                tierHasAnyPack = true;
-                j++;
-            }
-            bool gameFolderExists = false;
-            if ( !outTex && tryLoadFromDiskRoots( roots, rootCount, packPrefix, gameName, fileSuffix, label, outTex, gameFolderExists ) ) {
-                return true;
-            }
-            return tierHasAnyPack || gameFolderExists;
-        };
-
-        auto tierHasAnyReplacementPack = [&]( const char* const* roots, size_t rootCount ) -> bool {
-            for ( size_t r = 0; r < rootCount; r++ ) {
-                for ( const char* prefix : { "normalmaps_", "displacementmaps_" } ) {
-                    tmpFolder.clear();
-                    tmpFolder.append( roots[r] ).append( prefix ).append( "0" );
-                    if ( Toolbox::FolderExists( tmpFolder ) ) {
-                        return true;
-                    }
-                    tmpFolder.clear();
-                    tmpFolder.append( roots[r] ).append( prefix ).append( gameName );
-                    if ( Toolbox::FolderExists( tmpFolder ) ) {
-                        return true;
-                    }
-                }
             }
             return false;
         };
 
-        // Priority 1: remaster (excludes Prio 2, 3 & 4 if remaster replacements are present)
-        if ( tierHasAnyReplacementPack( kPrio1Roots, std::size( kPrio1Roots ) ) ) {
-            tryDiskTier( kPrio1Roots, std::size( kPrio1Roots ) );
+        if ( tryDiskTier( kPrio1Roots, std::size( kPrio1Roots ) ) ) {
             return;
         }
-
-        // Priority 2: gd3d11 (excludes Prio 3 & 4 if gd3d11 replacements are present)
-        if ( tierHasAnyReplacementPack( kPrio2Roots, std::size( kPrio2Roots ) ) ) {
-            tryDiskTier( kPrio2Roots, std::size( kPrio2Roots ) );
+        if ( tryDiskTier( kPrio2Roots, std::size( kPrio2Roots ) ) ) {
             return;
         }
-
-        // Priority 3: system\replacements (excludes Prio 4 if system\replacements are present)
-        if ( tierHasAnyReplacementPack( kPrio3Roots, std::size( kPrio3Roots ) ) ) {
-            tryDiskTier( kPrio3Roots, std::size( kPrio3Roots ) );
-            return;
-        }
-
-        // Priority 4: VDFS (_work\data)
-        for ( const char* vdfsRoot : kVdfsRoots ) {
-            tmpFilename.clear();
-            tmpFilename.append( vdfsRoot ).append( TextureName ).append( fileSuffix );
-            if ( tryLoadFromVdfsFile( tmpFilename, fileSuffix, label, outTex ) ) {
-                break;
-            }
-            tmpFilename.clear();
-            tmpFilename.append( vdfsRoot ).append( packPrefix ).append( "0\\" ).append( TextureName ).append( fileSuffix );
-            if ( tryLoadFromVdfsFile( tmpFilename, fileSuffix, label, outTex ) ) {
-                break;
-            }
-            tmpFilename.clear();
-            tmpFilename.append( vdfsRoot ).append( packPrefix ).append( gameName ).append( "\\" ).append( TextureName ).append( fileSuffix );
-            if ( tryLoadFromVdfsFile( tmpFilename, fileSuffix, label, outTex ) ) {
-                break;
-            }
-        }
+        tryDiskTier( kPrio3Roots, std::size( kPrio3Roots ) );
     };
 
     if ( !nrmmapTexture ) {

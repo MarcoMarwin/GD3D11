@@ -68,7 +68,7 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
     const float3 avg = ( c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4 ) * rcp( max( w0 + w1 + w2 + w3 + w4, 1.0e-5f ) );
 
     const float threshold = max( HDR_Threshold, 0.05f );
-    const float softKnee = min( threshold, 0.25f );
+    const float softKnee = min( threshold, 0.50f );
     // Scale up 2.25x so the averaged 3-mip PS fallback matches the energy of the 6-mip additive CS pyramid.
     return float4( max( QuadraticSoftKneeThreshold( avg, threshold, softKnee ) * 2.25f, 0.0f ), 1.0f );
 }
