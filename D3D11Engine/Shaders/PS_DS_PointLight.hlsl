@@ -145,7 +145,7 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 		AC_FootprintTrackOriginAndSize, AC_FootprintTrackEnabled,
 		effectiveSnowAccumulation, AC_SceneWettness,
 		wsPosition, wsNormal, diffuse.a, vegetationBacklitMask, twoSidedBacklitMaterial, npcMaterial, gb3.z,
-		diffuse.rgb, specIntensity, specPower, footprintShadow, fpPerturbWS, wsViewDir);
+		diffuse.rgb, specIntensity, specPower, footprintShadow, fpPerturbWS, wsViewDir, length(vsPosition));
 	if (dot(fpPerturbWS, fpPerturbWS) > 1e-8f) {
 		normal = normalize(normal + mul(float4(fpPerturbWS, 0.0f), transpose(PL_InvView)).xyz);
 		wsNormal = normalize(wsNormal + fpPerturbWS);

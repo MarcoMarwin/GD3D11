@@ -207,6 +207,116 @@ float PLS_SnowValueNoise( float2 p )
     return saturate( dot( n, float3( 70.0f, 70.0f, 70.0f ) ) * 0.5f + 0.5f );
 }
 
+void PLS_SnowValueNoiseGradOnly( float2 p, out float2 outGrad )
+{
+    // 2D Simplex Noise exact analytical derivative dN/dp (no unused value return/clamp overhead).
+    const float K1 = 0.366025404f;
+    const float K2 = 0.211324865f;
+    float2 i = floor( p + (p.x + p.y) * K1 );
+    float2 a = p - i + (i.x + i.y) * K2;
+    float m = step( a.y, a.x );
+    float2 o = float2( m, 1.0f - m );
+    float2 b = a - o + K2;
+    float2 c = a - 1.0f + 2.0f * K2;
+
+    float2 ga = PLS_SnowHash22( i );
+    float2 gb = PLS_SnowHash22( i + o );
+    float2 gc = PLS_SnowHash22( i + 1.0f );
+
+    float3 d = float3( dot( a, ga ), dot( b, gb ), dot( c, gc ) );
+    float3 h = max( 0.5f - float3( dot( a, a ), dot( b, b ), dot( c, c ) ), 0.0f );
+    float3 h2 = h * h;
+    float3 h3 = h2 * h;
+    float3 h4 = h2 * h2;
+
+    outGrad = 35.0f * (
+        h4.x * ga - (8.0f * h3.x * d.x) * a +
+        h4.y * gb - (8.0f * h3.y * d.y) * b +
+        h4.z * gc - (8.0f * h3.z * d.z) * c );
+}
+
+float PLS_SampleSnowDriftHeight( float2 xz )
+{
+    return 0.68f * PLS_SnowValueNoise( xz * 0.018f ) + 0.32f * PLS_SnowValueNoise( xz * 0.055f + 13.7f );
+}
+
+// Centered thin-blanket (up to ~6 cm peak-to-trough) near-field Snow-POM along the view ray.
+// Shifts world-space drift/grain coordinates while keeping RainShadowmap roof borders locked;
+// fades smoothly from 8 m to 22 m so shiftedXZ converges continuously to wsPosition.xz.
+// Sets outDriftHeight < 0 when skipped so callers know to sample at wsPosition.xz once.
+float2 PLS_ComputeSnowDriftParallaxXZ(
+    float3 wsPosition,
+    float3 wsNormal,
+    float3 wsViewDir,
+    float snowWeight,
+    float rawExposure,
+    float viewDistance,
+    int maxSteps,
+    out float outDriftHeight )
+{
+    outDriftHeight = -1.0f;
+    if ( maxSteps <= 0 || viewDistance >= 2200.0f || wsNormal.y < 0.22f || snowWeight <= 0.05f || rawExposure <= 0.05f )
+        return wsPosition.xz;
+
+    float slopeGate = smoothstep( 0.22f, 0.72f, wsNormal.y );
+    float snowBuild = smoothstep( 0.06f, 0.62f, saturate( snowWeight * rawExposure ) );
+    float distFade = 1.0f - smoothstep( 800.0f, 2200.0f, viewDistance );
+    float grazingFade = smoothstep( 0.14f, 0.42f, wsViewDir.y );
+    float reliefCm = 6.0f * slopeGate * snowBuild * distFade * grazingFade;
+    if ( reliefCm <= 0.08f )
+        return wsPosition.xz;
+
+    float2 rayHorizontalPerCm = (-wsViewDir.xz) / max( wsViewDir.y, 0.42f );
+    float2 spanXZ = rayHorizontalPerCm * reliefCm;
+
+    if ( maxSteps == 1 )
+    {
+        // Ultra-fast 1-step approximation for overlapping deferred point lights.
+        float h0 = PLS_SampleSnowDriftHeight( wsPosition.xz );
+        outDriftHeight = h0;
+        return wsPosition.xz + spanXZ * (0.5f - h0);
+    }
+
+    // Drop from 4 steps to 2 only once distFade < ~0.45 (< 2.7 cm relief) so there is no step pop.
+    int numSteps = (viewDistance < 1500.0f) ? maxSteps : min( maxSteps, 2 );
+    float layerDepth = 1.0f / (float)numSteps;
+    float2 deltaXZ = spanXZ * layerDepth;
+
+    float2 currentXZ = wsPosition.xz - 0.5f * spanXZ;
+    float currentDepth = 0.0f;
+    float currentH = PLS_SampleSnowDriftHeight( currentXZ );
+    float currentSurfDepth = 1.0f - currentH;
+
+    float2 prevXZ = currentXZ;
+    float prevDepth = 0.0f;
+    float prevSurfDepth = currentSurfDepth;
+    int step = 0;
+
+    [loop]
+    for ( ; step < numSteps && currentDepth < currentSurfDepth; ++step )
+    {
+        prevXZ = currentXZ;
+        prevDepth = currentDepth;
+        prevSurfDepth = currentSurfDepth;
+        currentXZ += deltaXZ;
+        currentDepth += layerDepth;
+        currentH = PLS_SampleSnowDriftHeight( currentXZ );
+        currentSurfDepth = 1.0f - currentH;
+    }
+
+    if ( step <= 0 )
+    {
+        outDriftHeight = currentH;
+        return currentXZ;
+    }
+
+    float afterDepth = currentSurfDepth - currentDepth;
+    float beforeDepth = prevSurfDepth - prevDepth;
+    float interp = saturate( afterDepth / (afterDepth - beforeDepth - 0.00001f) );
+    outDriftHeight = saturate( 1.0f - lerp( currentDepth, prevDepth, interp ) );
+    return lerp( currentXZ, prevXZ, interp );
+}
+
 static const float2 PLS_RAIN_OUTER_4[4] = {
     float2( -0.94201624f, -0.39906216f ), float2(  0.94558609f, -0.76890725f ),
     float2( -0.91588581f,  0.45771432f ), float2(  0.97484398f,  0.75648379f )
@@ -381,7 +491,7 @@ float PLS_GetWaterSurfaceSnowFactor(
     return lerp( 1.0f, waterSnow, edgeCoverage );
 }
 
-float3 PLS_ApplyWinterSnowCoverWithExposure(
+float3 PLS_ApplyWinterSnowCoverWithExposureCore(
     float rawExposure,
     float3 wsPosition,
     float3 wsNormal,
@@ -392,10 +502,15 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
     float twoSidedBacklitMaterial,
     float npcMaterial,
     out float outSnowCover,
-    float npcSnowCover = 0.0f,
-    float grassBaseProximity = 0.0f )
+    float npcSnowCover,
+    float grassBaseProximity,
+    float3 wsViewDir,
+    float viewDistance,
+    int parallaxSteps,
+    out float2 outSnowDriftXZ )
 {
     outSnowCover = 0.0f;
+    outSnowDriftXZ = wsPosition.xz;
 
     // NPCs & Monsters: figure-stable snow dusting on upper surfaces, anchored to texture detail and wsNormal.y
     // (no wsNormal.xz or world-position terms that swim when turning or walking).
@@ -438,15 +553,29 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
     float grassGreenness = saturate( (diffuseColor.g - diffuseColor.b * 0.92f) * 3.0f )
                          * saturate( (diffuseColor.g - diffuseColor.r * 0.78f) * 3.2f );
 
+    bool isGrassFoliage = twoSidedBacklitMaterial > 0.5f;
+    bool skipSnowPom = isGrassFoliage || (vegetationMask > 0.35f);
+    float ledgeGate = smoothstep( 0.06f, 0.18f, wsNormal.y );
+    float edgeBand = smoothstep( 0.05f, 0.50f, rawExposure ) * (1.0f - smoothstep( 0.50f, 0.95f, rawExposure ));
+    // Early-out steep bare walls when not inside roof/tree feather bands or foliage.
+    if ( ledgeGate <= 0.001f && foliageFactor <= 0.001f && edgeBand <= 0.001f )
+        return diffuseColor;
+
+    float pomDriftHeight = -1.0f;
+    float2 driftXZ = skipSnowPom
+        ? wsPosition.xz
+        : PLS_ComputeSnowDriftParallaxXZ( wsPosition, wsNormal, wsViewDir, snowWeight, rawExposure, viewDistance, parallaxSteps, pomDriftHeight );
+    outSnowDriftXZ = driftXZ;
+
     // World-space multi-scale wind drift & crisp 4-12 cm snow-grain shading
-    float2 driftCoord = wsPosition.xz + float2( wsPosition.y * 0.45f, -wsPosition.y * 0.35f );
+    float2 driftCoord = driftXZ + float2( wsPosition.y * 0.45f, -wsPosition.y * 0.35f );
     float macroNoise   = PLS_SnowValueNoise( driftCoord * 0.0042f );
     float midNoise     = PLS_SnowValueNoise( driftCoord * 0.0175f + 17.3f );
     float fineClump    = PLS_SnowValueNoise( driftCoord * 0.0620f + 73.1f );
-    float crystalMicro = PLS_SnowValueNoise( wsPosition.xz * 0.2100f + float2( wsPosition.y * 0.15f, 119.3f ) );
+    float crystalMicro = PLS_SnowValueNoise( driftXZ * 0.2100f + float2( wsPosition.y * 0.15f, 119.3f ) );
     float2 duneCoord = float2(
-        dot( wsPosition.xz, float2( 0.86f, 0.51f ) ),
-        dot( wsPosition.xz, float2( -0.51f, 0.86f ) ) ) * 0.0095f + wsPosition.y * 0.008f;
+        dot( driftXZ, float2( 0.86f, 0.51f ) ),
+        dot( driftXZ, float2( -0.51f, 0.86f ) ) ) * 0.0095f + wsPosition.y * 0.008f;
     float duneWave = PLS_SnowValueNoise( duneCoord + 9.1f );
     float macroDrift = macroNoise * 0.44f + midNoise * 0.32f + duneWave * 0.24f;
     float fineGrain = fineClump * 0.58f + crystalMicro * 0.42f;
@@ -454,7 +583,6 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
 
     // Feather snow edges crisply around roofs & trees with 5-16 cm world-space powder grain,
     // without cutting against underlying texture luma.
-    float edgeBand = smoothstep( 0.05f, 0.50f, rawExposure ) * (1.0f - smoothstep( 0.50f, 0.95f, rawExposure ));
     float windFeather = (macroDrift - 0.5f) * 0.16f + (fineGrain - 0.5f) * 0.34f;
     float skyExposure = smoothstep( 0.04f, 0.92f, saturate( rawExposure + windFeather * edgeBand ) );
     if ( skyExposure <= 0.001f )
@@ -469,13 +597,11 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
     float3 baseDiffuse = lerp( diffuseColor, frostedColor, vegCoolMask * 0.68f );
 
     // Organic snow tongues extending from horizontal ledges onto beveled cliff/roof transitions while keeping vertical walls clean.
-    float ledgeGate = smoothstep( 0.06f, 0.18f, wsNormal.y );
     float tongueNoise = (macroNoise - 0.5f) * 0.28f + (midNoise - 0.5f) * 0.20f + (fineClump - 0.5f) * 0.12f;
     float slopeWarp = tongueNoise * ledgeGate;
     float slopeUp = smoothstep( 0.20f, 0.78f, wsNormal.y + slopeWarp ) * ledgeGate;
     float tipMask = lerp( 0.36f, 1.0f, smoothstep( 0.06f, 0.40f, luma ) );
 
-    bool isGrassFoliage = twoSidedBacklitMaterial > 0.5f;
     float baseProx = saturate( grassBaseProximity );
 
     // Grass & crops: keep mid-blades frosted green/straw rather than solid grey snow; only near-flat
@@ -510,7 +636,11 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
 
     // Gentle relief bias + wide feather prevent sharp luma contour rings in partial transitions.
     float driftPattern = macroDrift * 0.52f + fineGrain * 0.48f;
-    float grainShade = lerp( 0.89f, 1.05f, duneWave * 0.28f + midNoise * 0.22f + fineClump * 0.26f + crystalMicro * 0.24f );
+    // Align hollow/crest shading with the exact Snow-POM & NormalVS heightfield (reuse POM result when present).
+    float driftHeight = (pomDriftHeight >= 0.0f) ? pomDriftHeight : PLS_SampleSnowDriftHeight( driftXZ );
+    float driftRelief = driftHeight * 0.72f + crystalMicro * 0.28f;
+    // Cool ambient shading inside snow hollows vs. crisp powder crests reinforces thin-blanket 3D depth.
+    float3 grainShade = lerp( float3( 0.86f, 0.89f, 0.95f ), float3( 1.03f, 1.03f, 1.03f ), driftRelief );
     float surfaceRelief = saturate( luma * 1.35f );
     float creviceBias = (1.0f - surfaceRelief) * 0.09f;
     float vegSettlingBias = isGrassFoliage
@@ -525,13 +655,17 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
                    * smoothstep( 0.0f, 0.10f, localSnowWeight )
                    * saturate( surfaceUpward * 1.40f );
 
-    // Early fine snow crystal specks visible right as snowfall starts, before a full snow layer forms.
-    float speckGrain = PLS_SnowValueNoise( wsPosition.xz * 0.34f + float2( 31.7f, 89.2f ) );
-    float speckPeak = crystalMicro * speckGrain + (fineClump - 0.5f) * 0.14f + creviceBias * 0.45f;
-    float speckStart = smoothstep( 0.006f, 0.065f, localSnowWeight );
-    float speckThresh = lerp( 0.68f, 0.30f, saturate( localSnowWeight * 3.2f ) );
-    float earlySpecks = smoothstep( speckThresh, speckThresh + 0.16f, speckPeak )
-                      * speckStart * (isGrassFoliage ? grassTipZone : slopeUp) * skyExposure * 0.68f;
+    // Early fine snow crystal specks only needed while snow accumulation is still light (< 0.35).
+    float earlySpecks = 0.0f;
+    if ( localSnowWeight < 0.35f && rawCover < 0.75f )
+    {
+        float speckGrain = PLS_SnowValueNoise( driftXZ * 0.34f + float2( 31.7f, 89.2f ) );
+        float speckPeak = crystalMicro * speckGrain + (fineClump - 0.5f) * 0.14f + creviceBias * 0.45f;
+        float speckStart = smoothstep( 0.006f, 0.065f, localSnowWeight );
+        float speckThresh = lerp( 0.68f, 0.30f, saturate( localSnowWeight * 3.2f ) );
+        earlySpecks = smoothstep( speckThresh, speckThresh + 0.16f, speckPeak )
+                    * speckStart * (isGrassFoliage ? grassTipZone : slopeUp) * skyExposure * 0.68f;
+    }
 
     float foliageRetention = isGrassFoliage ? 0.82f : 1.0f;
     float reliefRetention = lerp( 0.80f, 0.94f, snowWeight )
@@ -545,10 +679,82 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
     baseDiffuse *= (1.0f - fringe * 0.14f);
 
     // Sculpted wind-dune & snow-grain relief shading + cool powder albedo matching landed flakes.
-    float reliefTint = lerp( 0.90f, 1.0f, lerp( surfaceRelief, 1.0f, snowCover * 0.82f ) );
+    float reliefTint = lerp( 0.88f, 1.0f, lerp( surfaceRelief, 1.0f, snowCover * 0.78f ) );
     float3 snowAlbedo = float3( 0.70f, 0.73f, 0.76f ) * grainShade * reliefTint;
     outSnowCover = snowCover;
     return lerp( baseDiffuse, snowAlbedo, snowCover );
+}
+
+float3 PLS_ApplyWinterSnowCoverWithExposure(
+    float rawExposure,
+    float3 wsPosition,
+    float3 wsNormal,
+    float3 diffuseColor,
+    float snowAccumulation,
+    float vertLighting,
+    float vegetationMask,
+    float twoSidedBacklitMaterial,
+    float npcMaterial,
+    out float outSnowCover,
+    float npcSnowCover = 0.0f,
+    float grassBaseProximity = 0.0f )
+{
+    float2 unusedDriftXZ;
+    return PLS_ApplyWinterSnowCoverWithExposureCore(
+        rawExposure, wsPosition, wsNormal, diffuseColor, snowAccumulation,
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
+        outSnowCover, npcSnowCover, grassBaseProximity,
+        float3( 0.0f, 1.0f, 0.0f ), 99999.0f, 0, unusedDriftXZ );
+}
+
+float3 PLS_ApplyWinterSnowCoverWithParallax(
+    Texture2D rainShadowmap,
+    SamplerComparisonState compSampler,
+    matrix rainViewProj,
+    float3 wsPosition,
+    float3 wsNormal,
+    float3 diffuseColor,
+    float snowAccumulation,
+    float vertLighting,
+    float vegetationMask,
+    float twoSidedBacklitMaterial,
+    float npcMaterial,
+    out float outSnowCover,
+    float npcSnowCover,
+    float grassBaseProximity,
+    float3 wsViewDir,
+    float viewDistance,
+    int parallaxSteps,
+    out float2 outSnowDriftXZ )
+{
+    outSnowCover = 0.0f;
+    outSnowDriftXZ = wsPosition.xz;
+    if ( npcMaterial > 0.5f )
+    {
+        return PLS_ApplyWinterSnowCoverWithExposureCore(
+            1.0f, wsPosition, wsNormal, diffuseColor, snowAccumulation,
+            vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
+            outSnowCover, npcSnowCover, grassBaseProximity,
+            wsViewDir, viewDistance, 0, outSnowDriftXZ );
+    }
+
+    float snowWeight = saturate( snowAccumulation );
+    if ( snowWeight <= 0.001f )
+        return diffuseColor;
+
+    float foliageFactor = max( saturate( vegetationMask ), saturate( twoSidedBacklitMaterial ) * 0.92f );
+    if ( wsNormal.y < -0.18f && foliageFactor <= 0.01f )
+        return diffuseColor;
+
+    float rawExposure = PLS_SampleRainSkyExposure( rainShadowmap, compSampler, rainViewProj, wsPosition, vertLighting );
+    if ( rawExposure <= 0.001f )
+        return diffuseColor;
+
+    return PLS_ApplyWinterSnowCoverWithExposureCore(
+        rawExposure, wsPosition, wsNormal, diffuseColor, snowWeight,
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
+        outSnowCover, npcSnowCover, grassBaseProximity,
+        wsViewDir, viewDistance, parallaxSteps, outSnowDriftXZ );
 }
 
 float3 PLS_ApplyWinterSnowCover(
@@ -567,29 +773,13 @@ float3 PLS_ApplyWinterSnowCover(
     float npcSnowCover = 0.0f,
     float grassBaseProximity = 0.0f )
 {
-    outSnowCover = 0.0f;
-    if ( npcMaterial > 0.5f )
-    {
-        return PLS_ApplyWinterSnowCoverWithExposure(
-            1.0f, wsPosition, wsNormal, diffuseColor, snowAccumulation,
-            vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, outSnowCover, npcSnowCover, grassBaseProximity );
-    }
-
-    float snowWeight = saturate( snowAccumulation );
-    if ( snowWeight <= 0.001f )
-        return diffuseColor;
-
-    float foliageFactor = max( saturate( vegetationMask ), saturate( twoSidedBacklitMaterial ) * 0.92f );
-    if ( wsNormal.y < -0.18f && foliageFactor <= 0.01f )
-        return diffuseColor;
-
-    float rawExposure = PLS_SampleRainSkyExposure( rainShadowmap, compSampler, rainViewProj, wsPosition, vertLighting );
-    if ( rawExposure <= 0.001f )
-        return diffuseColor;
-
-    return PLS_ApplyWinterSnowCoverWithExposure(
-        rawExposure, wsPosition, wsNormal, diffuseColor, snowWeight,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, outSnowCover, npcSnowCover, grassBaseProximity );
+    float2 unusedDriftXZ;
+    return PLS_ApplyWinterSnowCoverWithParallax(
+        rainShadowmap, compSampler, rainViewProj,
+        wsPosition, wsNormal, diffuseColor, snowAccumulation,
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
+        outSnowCover, npcSnowCover, grassBaseProximity,
+        float3( 0.0f, 1.0f, 0.0f ), 99999.0f, 0, unusedDriftXZ );
 }
 
 void PLS_ApplyNpcWetness(
@@ -666,17 +856,25 @@ float3 PLS_GetSnowLightingNormalVS(
     float3 wsPosition,
     float3 normalVS,
     matrix viewMatrix,
-    float snowCover )
+    float snowCover,
+    float viewDistance = 0.0f )
 {
-    if ( snowCover <= 0.02f )
+    float macroFade = 1.0f - smoothstep( 4500.0f, 7500.0f, viewDistance );
+    if ( snowCover <= 0.02f || macroFade <= 0.005f )
         return normalVS;
 
     float2 p0 = wsPosition.xz * 0.018f;
     float2 p1 = wsPosition.xz * 0.055f + 13.7f;
-    float nc = PLS_SnowValueNoise( p0 ) + 0.45f * PLS_SnowValueNoise( p1 );
-    float nx = PLS_SnowValueNoise( p0 + float2( 0.14f, 0.0f ) ) + 0.45f * PLS_SnowValueNoise( p1 + float2( 0.35f, 0.0f ) );
-    float nz = PLS_SnowValueNoise( p0 + float2( 0.0f, 0.14f ) ) + 0.45f * PLS_SnowValueNoise( p1 + float2( 0.0f, 0.35f ) );
-    float3 driftPerturbWS = float3( nc - nx, 0.0f, nc - nz ) * (0.28f * snowCover);
+    float2 grad0, grad1;
+    PLS_SnowValueNoiseGradOnly( p0, grad0 );
+    float rippleFade = (1.0f - smoothstep( 2800.0f, 6000.0f, viewDistance )) * macroFade;
+    grad1 = float2( 0.0f, 0.0f );
+    if ( rippleFade > 0.01f )
+        PLS_SnowValueNoiseGradOnly( p1, grad1 );
+
+    // Exact analytical slope matching the previous finite-difference scale without 6 noise calls.
+    float2 slopeXZ = -((0.14f * macroFade) * grad0 + (0.1575f * rippleFade) * grad1);
+    float3 driftPerturbWS = float3( slopeXZ.x, 0.0f, slopeXZ.y ) * (0.28f * snowCover);
     float3 driftPerturbVS = mul( float4( driftPerturbWS, 0.0f ), viewMatrix ).xyz;
     return normalize( normalVS + driftPerturbVS );
 }
@@ -695,14 +893,15 @@ float3 PLS_GetGrassSnowLightingNormalVS(
     float3 normalVS,
     matrix viewMatrix,
     float snowCover,
-    float grassSnowCollarMask )
+    float grassSnowCollarMask,
+    float viewDistance = 0.0f )
 {
     if ( grassSnowCollarMask > 0.001f )
     {
         float3 upNormalVS = normalize( mul( float4( 0.0f, 1.0f, 0.0f, 0.0f ), viewMatrix ).xyz );
         normalVS = normalize( lerp( normalVS, upNormalVS, grassSnowCollarMask * 0.92f ) );
     }
-    return PLS_GetSnowLightingNormalVS( wsPosition, normalVS, viewMatrix, snowCover );
+    return PLS_GetSnowLightingNormalVS( wsPosition, normalVS, viewMatrix, snowCover, viewDistance );
 }
 
 float PLS_ComputeSnowDirectNdl(
@@ -762,7 +961,8 @@ float3 PLS_ApplySurfaceFootprintsWithNormal(
     float npcMaterial,
     out float outFootprintShadow,
     out float3 outNormalPerturbWS,
-    float3 wsViewDir = float3( 0.0f, 1.0f, 0.0f ) )
+    float3 wsViewDir = float3( 0.0f, 1.0f, 0.0f ),
+    float viewDistance = 0.0f )
 {
     outFootprintShadow = 1.0f;
     outNormalPerturbWS = float3( 0.0f, 0.0f, 0.0f );
@@ -786,14 +986,44 @@ float3 PLS_ApplySurfaceFootprintsWithNormal(
     if ( max( trackRG0.r, trackRG0.g ) <= 0.002f )
         return currentAlbedo;
 
-    // 2-step view-ray parallax height shift gives genuine 3D trough depth and far-wall visibility.
+    // Unified multi-step view-ray POM inside footprints (4 steps < 12 m, 2 steps beyond -> no algorithm pop).
     float2 parallaxDirUV = wsViewDir.xz / max( abs( wsViewDir.y ), 0.42f );
-    float h0 = trackRG0.g * 0.35f - trackRG0.r;
-    float2 uvStep1 = saturate( trackUV + parallaxDirUV * (h0 * 0.0026f) );
-    float2 trackRG1 = footprintTrackMap.SampleLevel( linearSampler, uvStep1, 0 ).rg;
-    float hMid = 0.5f * (h0 + (trackRG1.g * 0.35f - trackRG1.r));
-    float2 sampleUV = saturate( trackUV + parallaxDirUV * (hMid * 0.0026f) );
+    int fpMaxSteps = (viewDistance < 1200.0f) ? 4 : 2;
+    float rayH = 0.35f;
+    float stepH = -1.35f / (float)fpMaxSteps;
+    float2 currUV = saturate( trackUV + parallaxDirUV * (rayH * 0.0026f) );
+    float2 rg = footprintTrackMap.SampleLevel( linearSampler, currUV, 0 ).rg;
+    float surfH = rg.g * 0.35f - rg.r;
+    float prevRayH = rayH;
+    float prevSurfH = surfH;
+    float2 prevUV = currUV;
+    int fpStep = 0;
+    [loop]
+    for ( ; fpStep < fpMaxSteps && rayH > surfH; ++fpStep )
+    {
+        prevRayH = rayH;
+        prevSurfH = surfH;
+        prevUV = currUV;
+        rayH += stepH;
+        currUV = saturate( trackUV + parallaxDirUV * (rayH * 0.0026f) );
+        rg = footprintTrackMap.SampleLevel( linearSampler, currUV, 0 ).rg;
+        surfH = rg.g * 0.35f - rg.r;
+    }
+    float2 sampleUV;
+    if ( fpStep <= 0 )
+    {
+        sampleUV = currUV;
+    }
+    else
+    {
+        float afterDiff = rayH - surfH;
+        float beforeDiff = prevRayH - prevSurfH;
+        float interp = saturate( afterDiff / (afterDiff - beforeDiff - 0.00001f) );
+        sampleUV = lerp( currUV, prevUV, interp );
+    }
     float2 trackRG = footprintTrackMap.SampleLevel( linearSampler, sampleUV, 0 ).rg;
+    if ( max( trackRG.r, trackRG.g ) <= 0.002f )
+        return currentAlbedo;
 
     uint trackWidth = 2048;
     uint trackHeight = 2048;
@@ -1011,7 +1241,8 @@ void PLS_PrepareDeferredPointLightSurfaceEx(
     inout float specPower,
     out float outFootprintShadow,
     out float3 outFootprintPerturbWS,
-    float3 wsViewDir = float3( 0.0f, 1.0f, 0.0f ) )
+    float3 wsViewDir = float3( 0.0f, 1.0f, 0.0f ),
+    float viewDistance = 99999.0f )
 {
     outFootprintShadow = 1.0f;
     outFootprintPerturbWS = float3( 0.0f, 0.0f, 0.0f );
@@ -1059,15 +1290,18 @@ void PLS_PrepareDeferredPointLightSurfaceEx(
 
     float3 preSnowDiffuse = diffuseColor;
     float snowCover = 0.0f;
-    diffuseColor = PLS_ApplyWinterSnowCoverWithExposure(
+    float2 unusedDriftXZ;
+    int plParallaxSteps = (viewDistance < 2200.0f) ? 1 : 0;
+    diffuseColor = PLS_ApplyWinterSnowCoverWithExposureCore(
         sharedExposure,
         wsPosition, wsNormal, preSnowDiffuse, effectiveSnowAccum,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity );
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity,
+        wsViewDir, viewDistance, plParallaxSteps, unusedDriftXZ );
     diffuseColor = PLS_ApplySurfaceFootprintsWithNormal(
         footprintTrackMap, linearSampler,
         footprintOriginAndSize, footprintEnabled,
         wsPosition, wsNormal, diffuseColor, preSnowDiffuse,
-        snowCover, softSurfaceType, npcMaterial, outFootprintShadow, outFootprintPerturbWS, wsViewDir );
+        snowCover, softSurfaceType, npcMaterial, outFootprintShadow, outFootprintPerturbWS, wsViewDir, viewDistance );
     specIntensity = lerp( specIntensity, 0.22f, snowCover );
     specPower = lerp( specPower, 28.0f, snowCover );
     float fpSlopeSpec = saturate( length( outFootprintPerturbWS ) * 0.35f );

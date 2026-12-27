@@ -201,18 +201,22 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
     float effectiveSnowAccumulation = AC_SnowAccumulation * ((npcMaterial <= 0.5f)
         ? PLS_GetWaterSurfaceSnowFactor( TX_WaterSurfaceHeight, AC_WaterSurfaceMapping, wsPosition ) * (1.0f - snowHeatMelt) : 1.0f);
     float snowCover = 0.0f;
-    diffuse.rgb = PLS_ApplyWinterSnowCover(
-        TX_RainShadowmap, SS_Comp, SQ_RainViewProj,
-        wsPosition, wsNormal, preSnowDiffuse, effectiveSnowAccumulation,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity );
     float footprintShadow = 1.0f;
     float3 fpPerturbWS = float3(0.0f, 0.0f, 0.0f);
     float3 wsViewDir = normalize(mul(float4(V, 0.0f), SQ_InvView).xyz);
+    float snowViewDist = length(vsPosition);
+    float2 snowDriftXZ = wsPosition.xz;
+    diffuse.rgb = PLS_ApplyWinterSnowCoverWithParallax(
+        TX_RainShadowmap, SS_Comp, SQ_RainViewProj,
+        wsPosition, wsNormal, preSnowDiffuse, effectiveSnowAccumulation,
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity,
+        wsViewDir, snowViewDist, 4, snowDriftXZ );
+    float3 snowSurfacePos = float3(snowDriftXZ.x, wsPosition.y, snowDriftXZ.y);
     diffuse.rgb = PLS_ApplySurfaceFootprintsWithNormal(
         TX_FootprintTrackMap, SS_Linear,
         AC_FootprintTrackOriginAndSize, AC_FootprintTrackEnabled,
         wsPosition, wsNormal, diffuse.rgb, preSnowDiffuse,
-        snowCover, softSurfaceType, npcMaterial, footprintShadow, fpPerturbWS, wsViewDir );
+        snowCover, softSurfaceType, npcMaterial, footprintShadow, fpPerturbWS, wsViewDir, snowViewDist );
     specIntensity = lerp(specIntensity, 0.22f, snowCover);
     specPower = lerp(specPower, 28.0f, snowCover);
     float fpSlopeStrength = saturate(length(fpPerturbWS) * 0.75f);
@@ -224,7 +228,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 
     // Compute specular lighting
     float grassSnowCollarMask = PLS_GetGrassSnowCollarMask(snowCover, twoSidedBacklitMaterial, grassBaseProximity);
-    float3 snowNormalVS = PLS_GetGrassSnowLightingNormalVS(wsPosition, normal, SQ_View, snowCover, grassSnowCollarMask);
+    float3 snowNormalVS = PLS_GetGrassSnowLightingNormalVS(snowSurfacePos, normal, SQ_View, snowCover, grassSnowCollarMask, snowViewDist);
     if (dot(fpPerturbWS, fpPerturbWS) > 1e-8f)
     {
         snowNormalVS = normalize(snowNormalVS + mul(float4(fpPerturbWS, 0.0f), SQ_View).xyz);
@@ -367,7 +371,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 		litPixel, preSnowDiffuse, normal, V, wsNormal, wsViewDir, wsPosition,
 		npcMaterial, npcWet, snowCover, lightColor.rgb, AC_LightPos.y, vertLighting);
 	litPixel = PLS_ApplySnowSparkle(
-		litPixel, wsPosition, length(vsPosition), V, normal, snowCover,
+		litPixel, snowSurfacePos, snowViewDist, V, normal, snowCover,
 		sun, moonLightActive ? float3(0.42f, 0.56f, 1.0f) : lightColor.rgb);
 
 	// Atmospheric scattering affects reflected surface lighting, not light
