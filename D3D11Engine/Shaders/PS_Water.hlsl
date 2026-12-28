@@ -1319,6 +1319,7 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         saturate((0.28f - AC_LightPos.y) * 2.8f)));
     float grazingFallbackAmount = saturate(
         ssrEnabled * lowLightReflectionAmount * smoothstep(0.12f, 0.78f, reflectFresnel));
+    float nightCubeDim = lerp(1.0f, 0.14f, grazingFallbackAmount);
     float cubeOnlyReflectionAmount = saturate(
         lerp(0.35f, 1.0f, reflectFresnel) * 0.5f * reflectFresnel)
         * waterReflectionSuppress;
@@ -1343,6 +1344,14 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         : float3(0.014f, 0.020f, 0.032f);
     float3 fallback = lerp(lerp(cube, dayRain, rainAmount), lerp(clearNight, rainNight, rainAmount), nightAmount);
     fallback = ApplyHorizonAtmosphereVeil(fallback, skyDir, nightAmount, rainAmount);
+    float3 offscreenFallback = (WM_IsOceanWater > 0.5f)
+        ? lerp(
+            fallback,
+            WaterLimitLuma(
+                fallback,
+                lerp(0.045f, 0.018f, nightAmount)) * nightCubeDim,
+            lowLightReflectionAmount)
+        : fallback;
 
     float skyHorizonFade = smoothstep(-0.01f, 0.045f, skyDir.y) * ssrEnabled;
     float skyOccluded = 0.0f;
@@ -1434,18 +1443,19 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     };
 
     float3 liveSky = fallback;
-    float4 rawClouds = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    bool hasValidClouds = false;
     [branch]
     if (skyValid > 0.001f)
     {
+        // TX_Scene already carries RenderPostFXComposition's night fog at the horizon,
+        // so apply the extra horizon veil on liveSky only for rain (not clear night),
+        // preventing double night-haze washout when viewing the bay from high altitude.
         liveSky = ApplyHorizonAtmosphereVeil(
             SampleSkyWithoutCelestialBodies(
                 skyUV,
                 skyDir,
                 fallback),
             skyDir,
-            nightAmount,
+            0.0f,
             rainAmount);
         // Softly compress bright HDR sky/light-shaft spikes in water reflections.
         float liveSkyLuma = dot(max(liveSky, 0.0f), WATER_LUMA_WEIGHTS);
@@ -1454,11 +1464,18 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             float compressedLuma = 1.10f + (liveSkyLuma - 1.10f) / (1.0f + (liveSkyLuma - 1.10f) * 1.40f);
             liveSky *= compressedLuma / liveSkyLuma;
         }
+    }
+    float3 resolvedSkyBase = lerp(offscreenFallback, liveSky, skyValid);
 
-        // Intersect the reflected ray against the 3D LowCloud altitude ONLY for cloud UV parallax
-        // (never for skyOccluded). Smoothly fall back to skyUV when the camera nears or rises above
-        // the cloud layer so cloud coordinates never invert below the horizon.
-        float2 cloudUV = skyUV;
+    // Sample LowClouds along the 3D cloud-layer intersection (as in Build 398) even when
+    // skyInfPos goes off the top of the screen or the camera rises in altitude, without ever
+    // letting foreground geometry hits feed back into skyOccluded.
+    float4 rawClouds = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float cloudSampleOpacity = 0.0f;
+    bool hasValidClouds = false;
+    [branch]
+    if (skyClearPath > 0.001f)
+    {
         float lcHeightScale = max(0.35f, AC_LowCloudHeightScale);
         float lcDistScale = max(0.45f, AC_LowCloudDistanceScale);
         float cloudLayerY = RI_CloudBaseHeight + 2600.0f * lcHeightScale;
@@ -1469,59 +1486,55 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         float horizonFactor = saturate(max(hitCamDist - 16000.0f * lcDistScale, 0.0f) / (68000.0f * lcDistScale));
         float dropAtHit = horizonFactor * horizonFactor * 4200.0f * lcHeightScale;
         float droppedLayerY = max(cloudLayerY - dropAtHit, Input.vWorldPosition.y + 400.0f * lcHeightScale);
-        float cloudPlaneWeight = smoothstep(RI_CameraPosition.y, RI_CameraPosition.y + 800.0f * lcHeightScale, droppedLayerY);
-        if (cloudPlaneWeight > 0.001f)
+        tCloud = clamp((droppedLayerY - Input.vWorldPosition.y) / max(skyDir.y, 0.002f), 800.0f, maxCloudRayDist);
+        float3 farCloudPos = Input.vWorldPosition + skyDir * tCloud;
+        float4 qCloud = mul(float4(farCloudPos, 1.0f), RI_ViewProj);
+        if (qCloud.w > 0.001f)
         {
-            tCloud = clamp((droppedLayerY - Input.vWorldPosition.y) / max(skyDir.y, 0.002f), 800.0f, maxCloudRayDist);
-            float3 farCloudPos = Input.vWorldPosition + skyDir * tCloud;
-            float4 qCloud = mul(float4(farCloudPos, 1.0f), RI_ViewProj);
-            if (qCloud.w > 0.001f)
+            float2 cloudNdc = qCloud.xy / qCloud.w;
+            float cloudZ = qCloud.z / qCloud.w;
+            float2 projCloudUV = cloudNdc * float2(0.5f, -0.5f) + 0.5f;
+            if (cloudZ >= 0.0f && cloudZ <= 1.0f && all(projCloudUV >= 0.0f) && all(projCloudUV <= 1.0f))
             {
-                float2 cloudNdc = qCloud.xy / qCloud.w;
-                float cloudZ = qCloud.z / qCloud.w;
-                float2 projCloudUV = cloudNdc * float2(0.5f, -0.5f) + 0.5f;
-                if (cloudZ >= 0.0f && cloudZ <= 1.0f && all(projCloudUV >= 0.0f) && all(projCloudUV <= 1.0f))
-                {
-                    float2 cloudEdgeDist = min(projCloudUV, 1.0f - projCloudUV);
-                    float cloudEdgeBlend = smoothstep(0.0f, 0.06f, min(cloudEdgeDist.x, cloudEdgeDist.y));
-                    cloudUV = lerp(skyUV, projCloudUV, cloudPlaneWeight * cloudEdgeBlend);
-                }
-            }
-        }
+                float2 cloudEdgeDist = min(projCloudUV, 1.0f - projCloudUV);
+                float cloudScreenWeight = smoothstep(0.0f, 0.05f, min(cloudEdgeDist.x, cloudEdgeDist.y));
 
-        // Sky-only 5-tap filter skips geometry taps before loading LowClouds so
-        // below-horizon terrain never wastes cloud fetches or contaminates reflections.
-        float2 cloudOffset = 3.5f / max(RI_ViewportSize, float2(1.0f, 1.0f));
-        float4 cloudAccum = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        float cloudWeightSum = 0.0f;
-        [unroll]
-        for (int c = 0; c < 5; ++c)
-        {
-            float2 tapUV = saturate(cloudUV + cloudOffsets[c] * cloudOffset);
-            if (LoadWaterSceneDepth(tapUV) <= 0.000001f)
-            {
-                float4 tapClouds = SampleValidSkyLowCloudsRaw(tapUV);
-                if (tapClouds.a >= 0.0f)
+                // Sky-only 5-tap filter skips geometry taps before loading LowClouds so
+                // below-horizon terrain never wastes cloud fetches or contaminates reflections.
+                float2 cloudOffset = 3.5f / max(RI_ViewportSize, float2(1.0f, 1.0f));
+                float4 cloudAccum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                float cloudWeightSum = 0.0f;
+                [unroll]
+                for (int c = 0; c < 5; ++c)
                 {
-                    float w = cloudWeights[c];
-                    cloudAccum += max(tapClouds, 0.0f) * w;
-                    cloudWeightSum += w;
+                    float2 tapUV = saturate(projCloudUV + cloudOffsets[c] * cloudOffset);
+                    if (LoadWaterSceneDepth(tapUV) <= 0.000001f)
+                    {
+                        float4 tapClouds = SampleValidSkyLowCloudsRaw(tapUV);
+                        if (tapClouds.a >= 0.0f)
+                        {
+                            float w = cloudWeights[c];
+                            cloudAccum += max(tapClouds, 0.0f) * w;
+                            cloudWeightSum += w;
+                        }
+                    }
+                }
+                if (cloudWeightSum > 0.001f)
+                {
+                    rawClouds = cloudAccum / cloudWeightSum;
+                    cloudSampleOpacity = cloudScreenWeight * cloudWeightSum;
+                    hasValidClouds = cloudSampleOpacity > 0.001f;
                 }
             }
-        }
-        if (cloudWeightSum > 0.001f)
-        {
-            rawClouds = cloudAccum / cloudWeightSum;
-            hasValidClouds = true;
         }
     }
-    float4 clouds = (skyValid > 0.001f && hasValidClouds)
-        ? ResolveLowCloudLayer(rawClouds, liveSky)
+    float4 clouds = hasValidClouds
+        ? ResolveLowCloudLayer(rawClouds, resolvedSkyBase)
         : float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     // Match LowCloud forward-scattering sun corona from PS_PFX_LowCloudComposite.hlsl.
-    float effectiveCloudAlpha = saturate(clouds.a);
-    float3 cloudColor = clouds.rgb;
+    float effectiveCloudAlpha = saturate(clouds.a * cloudSampleOpacity);
+    float3 cloudColor = clouds.rgb * cloudSampleOpacity;
     [branch] if (effectiveCloudAlpha > 0.001f)
     {
         float backlitEdgeWeight = effectiveCloudAlpha * (1.0f - smoothstep(0.70f, 0.96f, effectiveCloudAlpha) * 0.65f);
@@ -1539,10 +1552,9 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         float3 warmCloudGlow = lerp(float3(1.00f, 0.78f, 0.48f), float3(1.00f, 0.94f, 0.80f), saturate(AC_LightPos.y * 2.5f));
         cloudColor += warmCloudGlow * (backlitEdgeWeight * sunCoronaMask * 0.18f * max(0.0f, AC_LowCloudSunLight));
     }
-    float3 liveSkyReflection = max(liveSky * (1.0f - effectiveCloudAlpha) + cloudColor, 0.0f);
+    float3 skyReflection = max(resolvedSkyBase * (1.0f - effectiveCloudAlpha) + cloudColor, 0.0f);
 
     float skyMarchWeight = skyValid;
-    float3 skyReflection = lerp(fallback, liveSkyReflection, skyMarchWeight);
 
     float isUpwardSkyRay = smoothstep(-0.04f, 0.24f, geoDir.y);
     // Real screen-space sky is valid anywhere (near and far) if the marched ray hit the sky (skyValid > 0).
@@ -1652,6 +1664,12 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         daylightReflectionControl);
     processedLuma = dot(processedReflection, reflectionLumaWeights);
 
+    // Keep dark night silhouettes (which already carry pre-composed horizon mist in TX_Scene)
+    // naturally dark in reflections without dimming bright shore fires/lanterns.
+    float nightSilhouetteKeep = lerp(0.42f, 1.0f, smoothstep(0.015f, 0.14f, processedLuma));
+    processedReflection *= lerp(1.0f, nightSilhouetteKeep, nightAmount * geoValid);
+    processedLuma = dot(processedReflection, reflectionLumaWeights);
+
     float skyConf = saturate(skyWeight * lerp(.90f, .80f, rainAmount) * isUpwardSkyRay);
     float3 skyBack = lerp(fallback, skyReflection, skyConf);
 
@@ -1665,7 +1683,6 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         float geometryMissAttenuation = max(waterEdgeOcclusion, max(flatGeometryMiss, nearGeometryMiss));
         skyBack = lerp(skyBack, geometryMissFallback, geometryMissAttenuation * 0.90f);
     }
-    float nightCubeDim = lerp(1.0f, 0.14f, grazingFallbackAmount);
     ssrConfidence = geoValid * ssrConfidence;
 
     float geometryBlocked = max(geoValid, saturate(ssrConfidence * 1.45f));
@@ -1673,7 +1690,7 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     float skyPathBlocked = saturate(skyOccluded + (1.0f - skyAllowed));
     float downwardRay = 1.0f - smoothstep(-0.02f, 0.08f, geoDir.y);
     float glintBlock = saturate(geometryBlocked + edgeBlocked + skyPathBlocked + downwardRay);
-    float reflectedCloudTransmission = 1.0f - smoothstep(0.08f, 0.88f, saturate(clouds.a));
+    float reflectedCloudTransmission = 1.0f - smoothstep(0.08f, 0.88f, effectiveCloudAlpha);
 
     float3 finalColor;
     float maskOut;
@@ -1784,10 +1801,18 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             oceanGeometryCoverage
             + oceanSkyWeight
             + oceanCubeFallbackWeight);
+        float oceanBaseLuma = max(dot(oceanVolume, reflectionLumaWeights), 0.0001f);
+        float3 oceanLimitedCube = WaterLimitLuma(
+            fallback,
+            oceanBaseLuma * lerp(1.55f, 1.20f, nightAmount) + lerp(0.025f, 0.006f, nightAmount));
+        float3 oceanPreparedCube = lerp(
+            dot(oceanLimitedCube, reflectionLumaWeights).xxx,
+            oceanLimitedCube,
+            lerp(0.38f, 0.58f, oceanClimate)) * nightCubeDim;
         float3 oceanAdaptiveFallbackColor = lerp(
             oceanCubeOnlyReflectionColor,
-            fallback,
-            saturate(nightAmount + rainAmount * 0.7f));
+            lerp(fallback, oceanPreparedCube, lowLightReflectionAmount),
+            saturate(max(lowLightReflectionAmount, rainAmount * 0.7f)));
         float3 oceanReflectionNumerator =
             processedReflection * oceanGeometryCoverage
             + skyReflection * oceanSkyWeight
@@ -1795,15 +1820,15 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         float3 oceanReflection = oceanReflectionNumerator
             / max(oceanReflectionCoverage, 0.0001f);
         // Slightly desaturate and water-tint geometry reflections in standard
-        // ocean water while preserving natural readability across all ocean surfaces.
+        // ocean water while keeping dark night silhouettes crisp rather than washed grey.
         float oceanReflectionLuma = dot(oceanReflection, reflectionLumaWeights);
         oceanReflection = lerp(
             oceanReflection,
             lerp(oceanReflectionLuma.xxx, oceanReflection, 0.76f)
                 * float3(0.95f, 1.00f, 1.02f),
-            oceanGeometryCoverage * 0.36f);
+            oceanGeometryCoverage * 0.36f * (1.0f - nightAmount * 0.70f));
         float oceanGeometryReadability = oceanGeometryCoverage
-            * (1.0f - nightAmount * 0.5f);
+            * (1.0f - nightAmount);
         oceanReflection *= lerp(1.0f, 1.08f, oceanGeometryReadability);
 
         // Fresnel controls strength, while confidence controls only coverage.
@@ -1821,7 +1846,7 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         // natuerlich dunkel bleiben und niemals als hellgrauer Spiegel blenden.
         float oceanGeometryNightFresnel = lerp(
             oceanBaseFresnel,
-            lerp(0.20f, 0.85f, SmootherStep01(saturate(reflectFresnel))),
+            lerp(0.10f, 0.78f, SmootherStep01(saturate(reflectFresnel))),
             nightAmount);
         // Bei Tag und Nacht folgt die Reflexionsstaerke der natuerlichen physikalischen Fresnel-Kurve.
         // Nachts verhindert der kalibrierte Nachtboden das Absaufen von Geometrie.
@@ -1844,6 +1869,13 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             1.0f,
             0.92f,
             oceanFarSkyAssist);
+
+        float oceanEnvShare = saturate(
+            oceanCubeFallbackWeight / max(oceanReflectionCoverage, 0.0001f));
+        oceanReflectionAmount *= lerp(
+            1.0f,
+            0.62f,
+            saturate(oceanEnvShare * grazingFallbackAmount));
 
         float3 oceanSsrFinalColor = lerp(
             oceanVolume,
@@ -1873,6 +1905,8 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         // Both reflection modes converge gently toward the available sky at
         // grazing angles. This reduces the dark horizon seam without changing
         // the mid/near water body or fabricating local object reflections.
+        // At night HeightFog already blends the horizon distance, so restrain
+        // oceanHorizonBlend strongly to prevent milky grey washout from altitude.
         float oceanHorizonFresnel = SmootherStep01(saturate(
             (reflectFresnel - 0.18f) / 0.72f));
         float oceanHorizonDistance = SmootherStep01(saturate(
@@ -1880,12 +1914,13 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         float oceanHorizonBlend = oceanHorizonFresnel
             * oceanHorizonDistance
             * oceanShore
-            * lerp(1.0f, 0.45f, nightAmount)
+            * (1.0f - oceanGeometryCoverage)
+            * lerp(1.0f, 0.15f, nightAmount)
             * lerp(0.34f, 0.22f, rainAmount);
-        float3 oceanHorizonColor = lerp(fallback, skyReflection, skyConf);
+        float3 oceanHorizonColor = lerp(offscreenFallback, skyReflection, skyConf);
         float oceanFinalLuma = max(dot(finalColor, reflectionLumaWeights), 0.0001f);
         float oceanHorizonLuma = max(dot(oceanHorizonColor, reflectionLumaWeights), 0.0001f);
-        float oceanHorizonLimit = oceanFinalLuma * 1.55f + 0.035f;
+        float oceanHorizonLimit = oceanFinalLuma * lerp(1.55f, 1.20f, nightAmount) + lerp(0.035f, 0.004f, nightAmount);
         oceanHorizonColor *= min(1.0f, oceanHorizonLimit / oceanHorizonLuma);
         finalColor = lerp(finalColor, oceanHorizonColor, oceanHorizonBlend);
 

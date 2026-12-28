@@ -194,26 +194,25 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
     if ( any( activeLighting > 0 ) ) {
         float4 existing = RW_HDR[pixelCoord];
         float3 baseExisting = existing.rgb;
+        // Gently pull excess cool blue moonlight toward neutral gray (never yellow!) in
+        // proportion to the actual warm light intensity so snow avoids magenta without
+        // erasing ambient ground brightness, muddying the hand torch, or cutting harsh shadows.
+        float lightLuma = dot( activeLighting, float3( 0.2126f, 0.7152f, 0.0722f ) );
+        float baseLuma = dot( baseExisting, float3( 0.2126f, 0.7152f, 0.0722f ) );
+        float warmRatio = saturate( (activeLighting.r - activeLighting.b) / max( activeLighting.r, 0.05f ) );
+        float blueExcess = max( baseExisting.b - baseExisting.g, 0.0f );
+        float coolWeight = smoothstep( 0.0f, max( baseLuma * 2.0f, 0.06f ), blueExcess );
+        float replaceT = saturate( lightLuma / max( baseLuma * 2.5f + 0.08f, 0.08f ) ) * warmRatio * coolWeight;
+        baseExisting = lerp( baseExisting, baseLuma.xxx, replaceT * 0.78f );
         bool moonLightActive = AC_MoonVisibility > AC_SunVisibility;
-        if ( LimitLightIntensity && !moonLightActive ) {
+        if ( LimitLightIntensity && moonLightActive ) {
+            // At night, MAX prevents bright overlap blowouts and keeps amber hues pure on snow.
+            RW_HDR[pixelCoord] = float4( max( baseExisting, maxLighting ), existing.a );
+        } else if ( LimitLightIntensity ) {
             // During daytime, preserve warm torches/campfires over bright sunlight.
             RW_HDR[pixelCoord] = float4( baseExisting + maxLighting * 0.65f, existing.a );
         } else {
-            // Component-wise max() pairs warm lamp R/G with cool moonlight B into magenta
-            // whenever lamp.G < moon.B < lamp.R. Attenuate the cool base smoothly by the
-            // warm light's luminance share and eliminate any RGB magenta dip (R & B > G)
-            // without introducing yellow bands or affecting blue magic lights.
-            float3 lightIn = LimitLightIntensity ? maxLighting : totalLighting;
-            float3 rawBlended = LimitLightIntensity ? max( baseExisting, maxLighting ) : ( baseExisting + totalLighting );
-            float lightLuma = dot( lightIn, float3( 0.2126f, 0.7152f, 0.0722f ) );
-            float baseLuma = dot( baseExisting, float3( 0.2126f, 0.7152f, 0.0722f ) );
-            float warmRatio = saturate( (lightIn.r - lightIn.b) / max( lightIn.r, 0.02f ) );
-            float warmMask = smoothstep( 0.20f, 0.65f, warmRatio );
-            float replaceW = saturate( (lightLuma * 1.6f) / max( baseLuma + lightLuma * 1.6f, 1e-5f ) ) * warmMask;
-            float3 warmBlended = baseExisting * (1.0f - replaceW) + lightIn;
-            float magentaDip = max( min( warmBlended.r, warmBlended.b ) - warmBlended.g, 0.0f );
-            warmBlended.b -= magentaDip;
-            RW_HDR[pixelCoord] = float4( lerp( rawBlended, warmBlended, warmMask ), existing.a );
+            RW_HDR[pixelCoord] = float4( baseExisting + totalLighting, existing.a );
         }
     }
 }
