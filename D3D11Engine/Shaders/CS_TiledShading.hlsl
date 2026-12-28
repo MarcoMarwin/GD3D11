@@ -194,16 +194,25 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
     if ( any( activeLighting > 0 ) ) {
         float4 existing = RW_HDR[pixelCoord];
         float3 baseExisting = existing.rgb;
-        // Neutralize excess cool moonlight blue cast under warm firelight/lanterns across the
-        // entire cone (ratio-based so outer falloff under max() stays golden-amber instead of magenta).
+        // DrawWorldLights now runs before DrawPointlightLights, so existing.rgb carries
+        // the real cool blue moonlight base. Suppress that blue cast smoothly toward a
+        // warm-neutral base under warm firelight/lanterns so orange + blue never mixes
+        // into magenta/pink on night snow.
         float warmRatio = saturate( (activeLighting.r - activeLighting.b) / max( activeLighting.r, 0.05f ) );
-        float warmGate = smoothstep( 0.01f, 0.14f, activeLighting.r );
-        float blueCast = max( baseExisting.b - max( baseExisting.r, baseExisting.g ), 0.0f );
-        baseExisting.b -= blueCast * warmRatio * warmGate * 0.92f;
-        if ( LimitLightIntensity ) {
-            // Match legacy MAX blend: each light uses max(light, existing) individually.
-            // Since we see all lights at once, take the per-light max.
+        float warmGate = smoothstep( 0.005f, 0.09f, activeLighting.r );
+        float blueExcessNorm = (baseExisting.b - min( baseExisting.r, baseExisting.g )) / max( baseExisting.b, 0.02f );
+        float blueCastGate = smoothstep( 0.02f, 0.18f, blueExcessNorm );
+        float baseLuma = dot( baseExisting, float3( 0.2126f, 0.7152f, 0.0722f ) );
+        float3 warmNeutralBase = baseLuma * float3( 1.0f, 0.90f, 0.70f );
+        float neutralize = saturate( warmRatio * warmGate * blueCastGate * 1.15f );
+        baseExisting = lerp( baseExisting, warmNeutralBase, neutralize );
+        bool moonLightActive = AC_MoonVisibility > AC_SunVisibility;
+        if ( LimitLightIntensity && moonLightActive ) {
+            // At night, MAX prevents bright overlap blowouts and keeps amber hues pure on snow.
             RW_HDR[pixelCoord] = float4( max( baseExisting, maxLighting ), existing.a );
+        } else if ( LimitLightIntensity ) {
+            // During daytime, preserve warm torches/campfires over bright sunlight.
+            RW_HDR[pixelCoord] = float4( baseExisting + maxLighting * 0.65f, existing.a );
         } else {
             RW_HDR[pixelCoord] = float4( baseExisting + totalLighting, existing.a );
         }

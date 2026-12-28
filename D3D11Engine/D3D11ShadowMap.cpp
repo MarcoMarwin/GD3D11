@@ -1743,8 +1743,9 @@ XRESULT D3D11ShadowMap::DrawLighting(
 
     Engine::GAPI->SetFarPlane(static_cast<float>(settings.SectionDrawRadius) * WORLD_SECTION_SIZE );
 
-    DrawPointlightLights(lights, color, normals, specular, depthSRV);
-
+    // Run global/world lighting (daylight/moonlight) BEFORE point lights so tiled/deferred
+    // point-light shading reads the real night moonlight base in HDRBackBuffer instead of (0,0,0)
+    // and can neutralize cool blue snow cast cleanly under warm lanterns/torches.
     m_context->OMSetRenderTargets( 1, graphicsEngine->GetHDRBackBuffer().GetRenderTargetView().GetAddressOf(),
         nullptr );
 
@@ -1765,6 +1766,13 @@ XRESULT D3D11ShadowMap::DrawLighting(
 
     ID3D11ShaderResourceView* nullRainExclusionMask = nullptr;
     m_context->PSSetShaderResources( 9, 1, &nullRainExclusionMask );
+
+    graphicsEngine->SetDefaultStates();
+    m_context->OMSetRenderTargets( 1, graphicsEngine->GetHDRBackBuffer().GetRenderTargetView().GetAddressOf(),
+        graphicsEngine->GetDepthBuffer()->GetDepthStencilView().Get() );
+
+    DrawPointlightLights(lights, color, normals, specular, depthSRV);
+
     m_context->OMSetRenderTargets( 1, graphicsEngine->GetHDRBackBuffer().GetRenderTargetView().GetAddressOf(),
         graphicsEngine->GetDepthBuffer()->GetDepthStencilView().Get() );
 

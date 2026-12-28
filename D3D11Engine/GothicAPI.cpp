@@ -7759,7 +7759,8 @@ void GothicAPI::ConfigureAllPointlightShadowSources() {
             return false;
         auto hasToken = []( std::string raw ) {
             raw = ToLowerMaterialName( std::move( raw ) );
-            return raw.find( "fireplace_nw_lamp_01" ) != std::string::npos;
+            return raw.find( "fireplace_nw_lamp_01" ) != std::string::npos
+                || raw.find( "firetree_lamp" ) != std::string::npos;
         };
         if ( vobInfo->VisualInfo && hasToken( vobInfo->VisualInfo->VisualName ) )
             return true;
@@ -12266,22 +12267,29 @@ static void CollectLeafVobs(
                         vi->RendererLightFlickerPhase = static_cast<float>(
                             (reinterpret_cast<uintptr_t>(vob) >> 4u) & 0xFFu ) * 0.071f;
                     };
-                    auto checkLampName = []( const std::string& raw, const char* needle ) {
-                        return ToLowerMaterialName( raw ).find( needle ) != std::string::npos;
+                    auto checkLampName = []( const std::string& raw ) {
+                        const std::string lower = ToLowerMaterialName( raw );
+                        return lower.find( "fireplace_nw_lamp_01" ) != std::string::npos
+                            || lower.find( "firetree_lamp" ) != std::string::npos;
                     };
                     auto isExactFireplaceLamp = [&]( zCVob* candidate ) {
                         if ( !candidate )
                             return false;
-                        if ( checkLampName( candidate->GetName(), "fireplace_nw_lamp_01" ) )
+                        if ( checkLampName( candidate->GetName() ) )
                             return true;
                         if ( zCVisual* visual = candidate->GetVisual() ) {
                             if ( const char* objName = visual->GetObjectName() )
-                                return checkLampName( objName, "fireplace_nw_lamp_01" );
+                                return checkLampName( objName );
                         }
                         return false;
                     };
-                    const bool fireplaceLampMatch = isExactFireplaceLamp( vob )
-                        || isExactFireplaceLamp( vob->GetVobParent() );
+                    bool fireplaceLampMatch = false;
+                    for ( zCVob* current = vob; current; current = current->GetVobParent() ) {
+                        if ( isExactFireplaceLamp( current ) ) {
+                            fireplaceLampMatch = true;
+                            break;
+                        }
+                    }
                     if ( fireplaceLampMatch ) {
                         applyFlameProfile();
                     } else if ( !vob->IsStatic() ) {
