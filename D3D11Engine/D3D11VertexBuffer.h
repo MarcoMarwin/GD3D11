@@ -60,6 +60,9 @@ public:
     /** Updates a DEFAULT-usage buffer without requiring CPU access flags. */
     XRESULT UpdateBufferSubresource( const void* data, UINT size = 0 );
 
+    /** Updates a byte range of the buffer with UpdateSubresource (DEFAULT usage only). */
+    XRESULT UpdateBufferSubresourceRange( const void* data, UINT offsetBytes, UINT sizeBytes );
+
     /** Maps the buffer */
     XRESULT Map( int flags, void** dataPtr, UINT* size );
 

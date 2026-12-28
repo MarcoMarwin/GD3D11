@@ -592,6 +592,10 @@ public:
     /** Returns total time DWORD */
     DWORD GetTotalTimeDW();
 
+    /** Monotonic frame counter, bumped once per OnWorldUpdate. Unlike GetTotalTimeDW (a
+        millisecond wall clock), two distinct frames can never share a value. */
+    size_t GetFrameNumber() const { return FrameNumber; }
+
     /** Returns the current frame time */
     float GetFrameTimeSec();
 
@@ -1326,6 +1330,7 @@ private:
     void UpdateSnowHeatSources( float dt );
 
     bool _canRain;
+    size_t FrameNumber = 0;
 
     /** Used to only allow deterministic VOB cleanup (e.g. on loading a world.)*/
     bool _canClearVobsByVisual;

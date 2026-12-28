@@ -847,7 +847,6 @@ struct GothicRendererSettings {
         WeatherSystem = WEATHER_STANDARD;
         WeatherWetReflections = true;
         WeatherSnowCoverMode = SNOW_COVER_ON;
-        WeatherSnow3DShell = true;
         ApplyWeatherSystemSettings();
         EnableFootsteps = true;
 
@@ -1564,7 +1563,6 @@ struct GothicRendererSettings {
     E_WeatherSystem WeatherSystem = WEATHER_STANDARD;
     bool WeatherWetReflections = true;
     E_SnowCoverMode WeatherSnowCoverMode = SNOW_COVER_ON;
-    bool WeatherSnow3DShell = true;
     /** Appended at end to keep existing field offsets stable: Surface Detail strength & Advanced Normalmap/Displacement controls. */
     float SurfaceDetailStrength = 1.0f;
     bool AdvancedDisplacementMapsEnabled = true;
@@ -1583,7 +1581,6 @@ struct GothicRendererSettings {
             PrecipitationMode = PRECIP_OFF;
             WeatherWetReflections = false;
             WeatherSnowCoverMode = SNOW_COVER_OFF;
-            WeatherSnow3DShell = false;
             break;
         case WEATHER_SIMPLE:
             EnableDynamicClouds = false;
@@ -1592,7 +1589,6 @@ struct GothicRendererSettings {
             PrecipitationMode = PRECIP_NORMAL;
             WeatherWetReflections = false;
             WeatherSnowCoverMode = SNOW_COVER_OFF;
-            WeatherSnow3DShell = false;
             break;
         case WEATHER_WINTER:
             EnableDynamicClouds = true;
@@ -1601,7 +1597,6 @@ struct GothicRendererSettings {
             PrecipitationMode = PRECIP_WINTER;
             WeatherWetReflections = true;
             WeatherSnowCoverMode = SNOW_COVER_PERMANENT;
-            WeatherSnow3DShell = true;
             break;
         case WEATHER_STANDARD:
         default:
@@ -1611,7 +1606,6 @@ struct GothicRendererSettings {
             PrecipitationMode = PRECIP_NORMAL;
             WeatherWetReflections = true;
             WeatherSnowCoverMode = SNOW_COVER_ON;
-            WeatherSnow3DShell = true;
             break;
         }
     }
@@ -1630,17 +1624,17 @@ struct GothicRendererSettings {
         switch ( preset ) {
         case WEATHER_OFF:
             return precip == PRECIP_OFF && !EnableDynamicClouds && !RainPuddles
-                && !WeatherWetReflections && snowCover == SNOW_COVER_OFF && !WeatherSnow3DShell;
+                && !WeatherWetReflections && snowCover == SNOW_COVER_OFF;
         case WEATHER_SIMPLE:
             return precip == PRECIP_NORMAL && !EnableDynamicClouds && !RainPuddles
-                && !WeatherWetReflections && snowCover == SNOW_COVER_OFF && !WeatherSnow3DShell;
+                && !WeatherWetReflections && snowCover == SNOW_COVER_OFF;
         case WEATHER_WINTER:
             return precip == PRECIP_WINTER && EnableDynamicClouds && RainPuddles
-                && WeatherWetReflections && snowCover == SNOW_COVER_PERMANENT && WeatherSnow3DShell;
+                && WeatherWetReflections && snowCover == SNOW_COVER_PERMANENT;
         case WEATHER_STANDARD:
         default:
             return precip == PRECIP_NORMAL && EnableDynamicClouds && RainPuddles
-                && WeatherWetReflections && snowCover == SNOW_COVER_ON && WeatherSnow3DShell;
+                && WeatherWetReflections && snowCover == SNOW_COVER_ON;
         }
     }
 

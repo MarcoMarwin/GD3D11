@@ -148,7 +148,7 @@ XRESULT D3D11LegacyDeferredShading::DrawPointlightLights(
             }
         }
 
-        if ( vob && !light->IsRendererLight && !light->UseRendererFlameProfile )
+        if ( vob && !light->IsRendererLight )
             vob->DoAnimation();
 
         plcb.PL_Color = float4( light->GetEffectiveLightColor() );

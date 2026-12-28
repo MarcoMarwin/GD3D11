@@ -254,6 +254,25 @@ XRESULT D3D11VertexBuffer::UpdateBufferSubresource( const void* data, UINT size 
     return XR_SUCCESS;
 }
 
+XRESULT D3D11VertexBuffer::UpdateBufferSubresourceRange( const void* data, UINT offsetBytes, UINT sizeBytes ) {
+    if ( !VertexBuffer || !data || sizeBytes == 0 ) {
+        return XR_FAILED;
+    }
+
+    if ( offsetBytes > SizeInBytes || sizeBytes > SizeInBytes - offsetBytes ) {
+        return XR_FAILED;
+    }
+
+    auto* engine = reinterpret_cast<D3D11GraphicsEngineBase*>(Engine::GraphicsEngine);
+    if ( !engine || !engine->GetContext() ) {
+        return XR_FAILED;
+    }
+
+    D3D11_BOX box = { offsetBytes, 0, 0, offsetBytes + sizeBytes, 1, 1 };
+    engine->GetContext()->UpdateSubresource( VertexBuffer.Get(), 0, &box, data, 0, 0 );
+    return XR_SUCCESS;
+}
+
 /** Maps the buffer */
 XRESULT D3D11VertexBuffer::Map( int flags, void** dataPtr, UINT* size ) {
     auto* engine = reinterpret_cast<D3D11GraphicsEngineBase*>(Engine::GraphicsEngine);

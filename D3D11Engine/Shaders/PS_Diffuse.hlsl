@@ -298,9 +298,10 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 	if (pixelDistZ < 6000.0f) 
 	{
 		float3 pointLit = FP_ComputePointLighting(wsPosition, vsPosition, nrm, float4(color.rgb, Input.vDiffuse.a), specIntensity, specPower, Input.vPosition.xy, twoSidedBacklitMaterial, npcMaterial, vegetationBacklitMask, fpSnowCover, fpFootprintShadow, npcMaterial > 0.5f ? 0.0f : saturate(MI_WetGroundSSRStrength), fpPerturbWS);
-		float warmExcess = saturate( (pointLit.r - pointLit.b) * 1.6f );
+		float warmRatio = saturate( (pointLit.r - pointLit.b) / max( pointLit.r, 0.05f ) );
+		float warmGate = smoothstep( 0.01f, 0.14f, pointLit.r );
 		float blueCast = max( litPixel.b - max( litPixel.r, litPixel.g ), 0.0f );
-		litPixel.b -= blueCast * saturate( warmExcess * 1.35f ) * 0.85f;
+		litPixel.b -= blueCast * warmRatio * warmGate * 0.92f;
 		litPixel += pointLit;
 	}
 

@@ -1423,8 +1423,6 @@ namespace
             s.WeatherSnowCoverMode = GothicRendererSettings::SnowCoverModeOrDefault( static_cast<int>(s.WeatherSnowCoverMode) );
             if ( s.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_PERMANENT ) {
                 s.PrecipitationMode = GothicRendererSettings::PRECIP_WINTER;
-            } else if ( s.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_OFF ) {
-                s.WeatherSnow3DShell = false;
             }
             s.EnableRain = (s.PrecipitationMode != GothicRendererSettings::PRECIP_OFF);
         }
@@ -1868,25 +1866,12 @@ void ImGuiShim::RenderSettingsWindow()
             if ( settings.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_PERMANENT ) {
                 settings.PrecipitationMode = GothicRendererSettings::PRECIP_WINTER;
                 settings.EnableRain = true;
-            } else if ( settings.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_OFF ) {
-                settings.WeatherSnow3DShell = false;
             }
             SetWrappedItemTooltip( Tr(
                 "Controls dynamic snow cover on terrain, vegetation, and NPCs.",
                 u8"Steuert die Schneedecke auf Boden, Vegetation und NPCs.",
                 u8"Steruje pokryw\u0105 \u015Bnie\u017Cn\u0105 na terenie, ro\u015Blinno\u015Bci i NPC.",
                 u8"\u0423\u043F\u0440\u0430\u0432\u043B\u044F\u0435\u0442 \u0441\u043D\u0435\u0436\u043D\u044B\u043C \u043F\u043E\u043A\u0440\u043E\u0432\u043E\u043C \u043D\u0430 \u043B\u0430\u043D\u0434\u0448\u0430\u0444\u0442\u0435, \u0440\u0430\u0441\u0442\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u0438 \u0438 NPC." ) );
-
-            const bool snowCoverDisabled = (settings.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_OFF);
-            ImGui::BeginDisabled( snowCoverDisabled );
-            advancedRow( Tr( "3D Snow Depth", u8"3D-Schneedecke", u8"\u015Anieg 3D", u8"3D-\u0441\u043D\u0435\u0433" ) );
-            MenuCheckbox( "##AdvancedWeatherSnow3DShell", &settings.WeatherSnow3DShell );
-            SetWrappedItemTooltip( Tr(
-                "Adds a thin, dynamic 3D snow layer near the camera.",
-                u8"Erg\u00E4nzt im Nahbereich eine d\u00FCnne, dynamische 3D-Schneeschicht.",
-                u8"Dodaje cienk\u0105, dynamiczn\u0105 warstw\u0119 \u015Bniegu 3D przy kamerze.",
-                u8"\u0414\u043E\u0431\u0430\u0432\u043B\u044F\u0435\u0442 \u0442\u043E\u043D\u043A\u0438\u0439 \u0434\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0439 3D-\u0441\u043B\u043E\u0439 \u0441\u043D\u0435\u0433\u0430 \u0432\u0431\u043B\u0438\u0437\u0438 \u043A\u0430\u043C\u0435\u0440\u044B." ) );
-            ImGui::EndDisabled();
 
             ImGui::EndTable();
             }
@@ -2981,13 +2966,13 @@ void ImGuiShim::RenderSettingsWindow()
                 u8"Reguluje intensywno\u015B\u0107 odbi\u0107 w wodzie.",
                 u8"\u041D\u0430\u0441\u0442\u0440\u0430\u0438\u0432\u0430\u0435\u0442 \u0441\u0438\u043B\u0443 \u043E\u0442\u0440\u0430\u0436\u0435\u043D\u0438\u0439 \u0432 \u0432\u043E\u0434\u0435." ) );
 
-            ImText( Tr( "Ocean Waves", u8"Ozeanwellen", u8"Fale oceaniczne", u8"\u041E\u043A\u0435\u0430\u043D\u0441\u043A\u0438\u0435 \u0432\u043E\u043B\u043D\u044B" ), { buttonWidth.x - toggleWidth - style.ItemSpacing.x, buttonWidth.y } ); ImGui::SameLine();
+            ImText( Tr( "Water Waves", u8"Wasserwellen", u8"Fale wodne", u8"\u0412\u043E\u043B\u043D\u044B \u043D\u0430 \u0432\u043E\u0434\u0435" ), { buttonWidth.x - toggleWidth - style.ItemSpacing.x, buttonWidth.y } ); ImGui::SameLine();
             MenuCheckbox( "##Enable Water Waves", &settings.AdvancedWaterAnimation );
             SetWrappedItemTooltip( Tr(
-                "Simulates 3D ocean waves and coastal surf with foam.",
-                u8"Simuliert 3D-Ozeanwellen und K\u00FCstenbrandung mit Schaum.",
-                u8"Symuluje tr\u00F3jwymiarowe fale oceaniczne i przybrze\u017Cn\u0105 pian\u0119.",
-                u8"\u0421\u0438\u043C\u0443\u043B\u0438\u0440\u0443\u0435\u0442 3D-\u043E\u043A\u0435\u0430\u043D\u0441\u043A\u0438\u0435 \u0432\u043E\u043B\u043D\u044B \u0438 \u043F\u0440\u0438\u0431\u043E\u0439 \u0441 \u043F\u0435\u043D\u043E\u0439." ) );
+                "Simulates 3D waves and coastal surf with foam.",
+                u8"Simuliert 3D-Wellen und K\u00FCstenbrandung mit Schaum.",
+                u8"Symuluje tr\u00F3jwymiarowe fale i przybrze\u017Cn\u0105 pian\u0119.",
+                u8"\u0421\u0438\u043C\u0443\u043B\u0438\u0440\u0443\u0435\u0442 3D-\u0432\u043E\u043B\u043D\u044B \u0438 \u043F\u0440\u0438\u0431\u043E\u0439 \u0441 \u043F\u0435\u043D\u043E\u0439." ) );
             ImGui::SameLine();
 
             const float rightGroupWidth = controlWidth;

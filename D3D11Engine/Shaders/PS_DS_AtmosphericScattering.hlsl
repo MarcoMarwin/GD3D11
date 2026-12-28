@@ -205,13 +205,10 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
     float3 fpPerturbWS = float3(0.0f, 0.0f, 0.0f);
     float3 wsViewDir = normalize(mul(float4(V, 0.0f), SQ_InvView).xyz);
     float snowViewDist = length(vsPosition);
-    float2 snowDriftXZ = wsPosition.xz;
-    diffuse.rgb = PLS_ApplyWinterSnowCoverWithParallax(
+    diffuse.rgb = PLS_ApplyWinterSnowCover(
         TX_RainShadowmap, SS_Comp, SQ_RainViewProj,
         wsPosition, wsNormal, preSnowDiffuse, effectiveSnowAccumulation,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity,
-        wsViewDir, snowViewDist, 4, snowDriftXZ );
-    float3 snowSurfacePos = float3(snowDriftXZ.x, wsPosition.y, snowDriftXZ.y);
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity );
     diffuse.rgb = PLS_ApplySurfaceFootprintsWithNormal(
         TX_FootprintTrackMap, SS_Linear,
         AC_FootprintTrackOriginAndSize, AC_FootprintTrackEnabled,
@@ -228,7 +225,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 
     // Compute specular lighting
     float grassSnowCollarMask = PLS_GetGrassSnowCollarMask(snowCover, twoSidedBacklitMaterial, grassBaseProximity);
-    float3 snowNormalVS = PLS_GetGrassSnowLightingNormalVS(snowSurfacePos, normal, SQ_View, snowCover, grassSnowCollarMask, snowViewDist);
+    float3 snowNormalVS = PLS_GetGrassSnowLightingNormalVS(wsPosition, normal, SQ_View, snowCover, grassSnowCollarMask, snowViewDist);
     if (dot(fpPerturbWS, fpPerturbWS) > 1e-8f)
     {
         snowNormalVS = normalize(snowNormalVS + mul(float4(fpPerturbWS, 0.0f), SQ_View).xyz);
@@ -371,7 +368,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 		litPixel, preSnowDiffuse, normal, V, wsNormal, wsViewDir, wsPosition,
 		npcMaterial, npcWet, snowCover, lightColor.rgb, AC_LightPos.y, vertLighting);
 	litPixel = PLS_ApplySnowSparkle(
-		litPixel, snowSurfacePos, snowViewDist, V, normal, snowCover,
+		litPixel, wsPosition, snowViewDist, V, normal, snowCover,
 		sun, moonLightActive ? float3(0.42f, 0.56f, 1.0f) : lightColor.rgb);
 
 	// Atmospheric scattering affects reflected surface lighting, not light

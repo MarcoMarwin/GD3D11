@@ -600,7 +600,7 @@ D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
         if ( result.TiledLightCount >= MAX_TILED_LIGHTS )
             continue;
 
-        if ( vob && !light->IsRendererLight && !light->UseRendererFlameProfile )
+        if ( vob && !light->IsRendererLight )
             vob->DoAnimation();
 
         float4 lightColor = float4( light->GetEffectiveLightColor() );

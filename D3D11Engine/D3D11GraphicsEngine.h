@@ -56,7 +56,6 @@ struct MeshInfo;
 struct RenderToTextureBuffer;
 class D3D11Effect;
 class D3D11Ocean;
-class D3D11SnowShell;
 
 struct AlphaMeshData {
     MeshKey mk;
@@ -419,8 +418,6 @@ public:
     void GetFootprintTrackParams( float3& outOriginAndSize, float& outEnabled ) const override;
     ID3D11ShaderResourceView* GetFootprintTrackSRV() const;
     void UpdateFootprintTrackMap();
-    void BuildSnowGeometry();
-    void DrawSnowGeometry();
 
     void SetFrameNeedsJitter() { m_FrameNeedsJitter = true; }
 
@@ -739,10 +736,13 @@ private:
             VS_ExConstantBuffer_SkeletalBoneRange Range = {};
             zCModel* Model = nullptr;
             BaseVisualInfo* VisualInfo = nullptr;
+            unsigned int NodeCount = 0;
         };
         std::unordered_map<SkeletalVobInfo*, CachedSkeletalBoneData> skeletalBoneCache;
         std::vector<XMFLOAT4X4> skeletalBoneTransforms;
         std::vector<XMFLOAT4X4> skeletalPrevBoneTransforms;
+        size_t skeletalBoneUploadedCount = 0;
+        size_t skeletalPrevBoneUploadedCount = 0;
 
         void Reset() {
             worldMeshBuilt      = false;
@@ -771,6 +771,8 @@ private:
             skeletalBoneCache.clear();
             skeletalBoneTransforms.clear();
             skeletalPrevBoneTransforms.clear();
+            skeletalBoneUploadedCount = 0;
+            skeletalPrevBoneUploadedCount = 0;
         }
     };
     FrameGeometryCache m_FrameGeometryCache;
@@ -856,7 +858,6 @@ private:
     std::unique_ptr<RenderToTextureBuffer> RainExclusionMaskBuffer;
     std::unique_ptr<RenderToTextureBuffer> WaterCoverageBuffer;
     std::unique_ptr<RenderToTextureBuffer> m_FootprintTrackMaps[2];
-    std::unique_ptr<D3D11SnowShell> m_SnowShell;
     int m_FootprintTrackIndex = 0;
     XMFLOAT2 m_FootprintTrackOrigin = XMFLOAT2( 0.0f, 0.0f );
     bool m_FootprintTrackInitialized = false;

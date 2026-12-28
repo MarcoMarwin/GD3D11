@@ -1647,6 +1647,7 @@ void GothicAPI::UpdateTextureMaxSize() {
 /** Called to update the world, before rendering */
 void GothicAPI::OnWorldUpdate() {
     ZoneScopedN( "GothicAPI::OnWorldUpdate" );
+    ++FrameNumber;
 #if BUILD_SPACER
     zCBspBase* rootBsp = oCGame::GetGame()->_zCSession_world->GetBspTree()->GetRootNode();
     BspInfo* root = &BspLeafVobLists[rootBsp];
@@ -4032,14 +4033,26 @@ float3* GothicAPI::GetLowestLODPoly_SkeletalMesh( zCModel* model, const int poly
 
     if ( skeletalMesh && skeletalMesh->Ready.load( std::memory_order_acquire ) ) {
         static std::vector<XMFLOAT4X4> transforms;
+        static zCModel* cachedModel = nullptr;
+        static size_t cachedFrame = static_cast<size_t>(-1);
+
+        const size_t currentFrame = GetFrameNumber();
+        if ( cachedModel != model || cachedFrame != currentFrame ) {
+            transforms.clear();
+            model->GetBoneTransformsTo( transforms );
+            cachedModel = model;
+            cachedFrame = currentFrame;
+        }
+
         for ( auto const& itm : skeletalMesh->SkeletalMeshes ) {
             for ( auto& mesh : itm.second ) {
                 if ( polyIndex >= mesh->Indices.size() ) {
                     polyIndex -= mesh->Indices.size();
                 } else {
+                    if ( transforms.empty() )
+                        break;
+
                     float fatness = model->GetModelFatness();
-                    transforms.clear();
-                    model->GetBoneTransforms( &transforms );
 
                     for ( int i = 0; i < 3; ++i ) {
                         VERTEX_INDEX _polyId = mesh->Indices[polyIndex + i];
@@ -4054,22 +4067,33 @@ float3* GothicAPI::GetLowestLODPoly_SkeletalMesh( zCModel* model, const int poly
                         UnquantizeHalfFloat_X8( half2float_0, floats_0 );
                         UnquantizeHalfFloat_X8( half2float_1, floats_1 );
 
+                        const size_t numTransforms = transforms.size();
+                        const unsigned char b0 = _polyVert.boneIndices[0];
+                        const unsigned char b1 = _polyVert.boneIndices[1];
+                        const unsigned char b2 = _polyVert.boneIndices[2];
+                        const unsigned char b3 = _polyVert.boneIndices[3];
+
                         XMVECTOR position = XMVectorZero();
-                        position += XMVectorReplicate( floats_0[3] ) * XMVector3Transform(
-                            XMVectorSet( floats_0[0], floats_0[1], floats_0[2], 1.f ),
-                            XMMatrixTranspose( XMLoadFloat4x4( &transforms[_polyVert.boneIndices[0]] ) ) );
-
-                        position += XMVectorReplicate( floats_0[7] ) * XMVector3Transform(
-                            XMVectorSet( floats_0[4], floats_0[5], floats_0[6], 1.f ),
-                            XMMatrixTranspose( XMLoadFloat4x4( &transforms[_polyVert.boneIndices[1]] ) ) );
-
-                        position += XMVectorReplicate( floats_1[3] ) * XMVector3Transform(
-                            XMVectorSet( floats_1[0], floats_1[1], floats_1[2], 1.f ),
-                            XMMatrixTranspose( XMLoadFloat4x4( &transforms[_polyVert.boneIndices[2]] ) ) );
-
-                        position += XMVectorReplicate( floats_1[7] ) * XMVector3Transform(
-                            XMVectorSet( floats_1[4], floats_1[5], floats_1[6], 1.f ),
-                            XMMatrixTranspose( XMLoadFloat4x4( &transforms[_polyVert.boneIndices[3]] ) ) );
+                        if ( b0 < numTransforms ) {
+                            position += XMVectorReplicate( floats_0[3] ) * XMVector3Transform(
+                                XMVectorSet( floats_0[0], floats_0[1], floats_0[2], 1.f ),
+                                XMMatrixTranspose( XMLoadFloat4x4( &transforms[b0] ) ) );
+                        }
+                        if ( b1 < numTransforms ) {
+                            position += XMVectorReplicate( floats_0[7] ) * XMVector3Transform(
+                                XMVectorSet( floats_0[4], floats_0[5], floats_0[6], 1.f ),
+                                XMMatrixTranspose( XMLoadFloat4x4( &transforms[b1] ) ) );
+                        }
+                        if ( b2 < numTransforms ) {
+                            position += XMVectorReplicate( floats_1[3] ) * XMVector3Transform(
+                                XMVectorSet( floats_1[0], floats_1[1], floats_1[2], 1.f ),
+                                XMMatrixTranspose( XMLoadFloat4x4( &transforms[b2] ) ) );
+                        }
+                        if ( b3 < numTransforms ) {
+                            position += XMVectorReplicate( floats_1[7] ) * XMVector3Transform(
+                                XMVectorSet( floats_1[4], floats_1[5], floats_1[6], 1.f ),
+                                XMMatrixTranspose( XMLoadFloat4x4( &transforms[b3] ) ) );
+                        }
 
                         position += XMVectorReplicate( fatness ) * XMLoadFloat3( reinterpret_cast<const XMFLOAT3*>(&_polyVert.BindPoseNormal) ) ;
 
@@ -4110,11 +4134,12 @@ void GothicAPI::DrawSkeletalMeshVob( SkeletalVobInfo* vi, float distance, bool u
         return;
     
     const auto now = Engine::GAPI->GetTotalTimeDW();
+    const auto frameNumber = Engine::GAPI->GetFrameNumber();
 
     if ( updateState ) {
-        // Update attachments
-        if ( vi->LastAniUpdateFrame != now ) {
-            vi->LastAniUpdateFrame = now;
+        // Update attachments once per rendered frame (not per ms wall-clock tick).
+        if ( vi->LastAniUpdateFrame != frameNumber ) {
+            vi->LastAniUpdateFrame = frameNumber;
             model->UpdateAttachedVobs();
         }
         model->UpdateMeshLibTexAniState();
@@ -4358,11 +4383,12 @@ void GothicAPI::DrawSkeletalMeshVob_Layered( SkeletalVobInfo * vi, float distanc
         return;
 
     const auto now = Engine::GAPI->GetTotalTimeDW();
+    const auto frameNumber = Engine::GAPI->GetFrameNumber();
 
     if ( updateState ) {
-        // Update attachments
-        if ( vi->LastAniUpdateFrame != now ) {
-            vi->LastAniUpdateFrame = now;
+        // Update attachments once per rendered frame (not per ms wall-clock tick).
+        if ( vi->LastAniUpdateFrame != frameNumber ) {
+            vi->LastAniUpdateFrame = frameNumber;
             model->UpdateAttachedVobs();
         }
         model->UpdateMeshLibTexAniState();
@@ -6649,6 +6675,7 @@ void GothicAPI::ConfigurePointlightShadowSource( VobLightInfo* lightInfo ) const
     lightInfo->RendererLightFlicker = false;
     lightInfo->UseRendererFlameProfile = false;
     lightInfo->CheckedRendererFlameProfile = false;
+    lightInfo->FlameProfileRetryCount = 0;
     lightInfo->RendererLightIntensity = 1.0f;
     lightInfo->RendererLightFlickerPhase = 0.0f;
     lightInfo->RendererLightRange = 0.0f;
@@ -7722,6 +7749,67 @@ void GothicAPI::ConfigureAllPointlightShadowSources() {
         if ( parentClaims[lightIndex].ParentIndex == INVALID_INDEX )
             continue;
         assignAnchor( lights[lightIndex], parentAnchors[parentClaims[lightIndex].ParentIndex].Position );
+    }
+
+    // Apply the unified warm golden-amber flame color to time-switched Khorinis
+    // street lanterns (FIREPLACE_NW_LAMP_01.ASC, stored in SkeletalVobMap or VobMap)
+    // without touching their shadow anchors or visibility timing.
+    auto isFireplaceLampVob = []( BaseVobInfo* vobInfo ) {
+        if ( !vobInfo || !vobInfo->Vob )
+            return false;
+        auto hasToken = []( std::string raw ) {
+            raw = ToLowerMaterialName( std::move( raw ) );
+            return raw.find( "fireplace_nw_lamp_01" ) != std::string::npos;
+        };
+        if ( vobInfo->VisualInfo && hasToken( vobInfo->VisualInfo->VisualName ) )
+            return true;
+        if ( zCVisual* visual = vobInfo->Vob->GetVisual() ) {
+            if ( const char* objectName = visual->GetObjectName() ) {
+                if ( hasToken( objectName ) )
+                    return true;
+            }
+        }
+        return hasToken( vobInfo->Vob->GetName() );
+    };
+    std::vector<std::pair<zCVob*, XMFLOAT3>> fireplaceLampAnchors;
+    auto collectFireplaceLamp = [&]( BaseVobInfo* vobInfo ) {
+        if ( !isFireplaceLampVob( vobInfo ) )
+            return;
+        const zTBBox3D bbox = vobInfo->Vob->GetBBox();
+        XMFLOAT3 center;
+        XMStoreFloat3( &center, 0.5f * (XMLoadFloat3( &bbox.Min ) + XMLoadFloat3( &bbox.Max )) );
+        fireplaceLampAnchors.emplace_back( vobInfo->Vob, center );
+    };
+    for ( const auto& vobEntry : VobMap )
+        collectFireplaceLamp( vobEntry.second );
+    for ( const auto& vobEntry : SkeletalVobMap )
+        collectFireplaceLamp( vobEntry.second );
+
+    if ( !fireplaceLampAnchors.empty() ) {
+        for ( LightRecord& light : lights ) {
+            if ( !light.Info || !light.Info->Vob || light.Info->IsRendererLightSuppressed
+                || light.Info->IsRendererLight || light.Info->IsVisualFXLight )
+                continue;
+
+            bool belongsToLamp = false;
+            for ( const auto& [lampVob, lampCenter] : fireplaceLampAnchors ) {
+                if ( isAncestorOrSame( lampVob, light.Info->Vob )
+                    || isAncestorOrSame( light.Info->Vob, lampVob )
+                    || distanceSq( light.Position, lampCenter ) <= LINK_RADIUS_SQ ) {
+                    belongsToLamp = true;
+                    break;
+                }
+            }
+            if ( belongsToLamp ) {
+                light.Info->UseRendererFlameProfile = true;
+                light.Info->CheckedRendererFlameProfile = true;
+                light.Info->RendererLightBaseColor = PFX_FLAME_LIGHT_COLOR;
+                light.Info->RendererLightFlicker = true;
+                light.Info->RendererLightIntensity = 1.0f;
+                light.Info->RendererLightFlickerPhase = static_cast<float>(
+                    (reinterpret_cast<uintptr_t>(light.Info->Vob) >> 4u) & 0xFFu ) * 0.071f;
+            }
+        }
     }
 
 }
@@ -10027,7 +10115,6 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Effects", "Advanced_WeatherPuddles", std::to_string( s.RainPuddles ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "Advanced_WeatherWetReflections", std::to_string( s.WeatherWetReflections ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "Advanced_WeatherSnowCover", std::to_string( static_cast<int>(s.GetEffectiveSnowCoverMode()) ).c_str(), ini.c_str() );
-    WritePrivateProfileStringA( "Effects", "Advanced_WeatherSnow3DShell", std::to_string( s.WeatherSnow3DShell ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "SurfaceDetail", std::to_string( s.AllowNormalmaps ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "SurfaceDetailStrength", float_to_string( s.SurfaceDetailStrength, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Effects", "Advanced_NormalmapStrength", float_to_string( s.AdvancedNormalmapStrength, 2 ).c_str(), ini.c_str() );
@@ -10246,13 +10333,9 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
                 "Effects", "Advanced_WeatherWetReflections", s.WeatherWetReflections, ini );
             s.WeatherSnowCoverMode = GothicRendererSettings::SnowCoverModeOrDefault(
                 GetPrivateProfileIntStrictA( "Effects", "Advanced_WeatherSnowCover", static_cast<int>(s.WeatherSnowCoverMode), ini ) );
-            s.WeatherSnow3DShell = GetPrivateProfileBoolA(
-                "Effects", "Advanced_WeatherSnow3DShell", s.WeatherSnow3DShell, ini );
             if ( s.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_PERMANENT ) {
                 s.PrecipitationMode = GothicRendererSettings::PRECIP_WINTER;
                 s.EnableRain = true;
-            } else if ( s.WeatherSnowCoverMode == GothicRendererSettings::SNOW_COVER_OFF ) {
-                s.WeatherSnow3DShell = false;
             }
         }
 
@@ -12169,61 +12252,94 @@ static void CollectLeafVobs(
                     vi->AllowsPointlightShadows = true;
                 }
                 // Apply the unified warm amber flame profile & smooth flicker to runtime-equipped
-                // hand torches and non-magic dynamic flame lights so Gothic's colorAniList never
-                // flashes white/yellow/pink against our emissive PFX/TGA flames.
-                if ( !vi->IsRendererLight && !vi->CheckedRendererFlameProfile && !vi->IsVisualFXLight && !vob->IsStatic() ) {
-                    vi->CheckedRendererFlameProfile = true;
-                    const DWORD baseCol = vi->StableLightColor != 0u ? vi->StableLightColor : vob->GetLightColor();
-                    const unsigned int cr = (baseCol >> 16) & 0xFFu;
-                    const unsigned int cg = (baseCol >> 8) & 0xFFu;
-                    const unsigned int cb = baseCol & 0xFFu;
-                    const bool warmTone = (cr >= 120u && cr * 100u >= cg * 100u && cr * 100u >= cb * 140u);
-                    bool flameNamed = false;
-                    auto checkFlameName = []( const std::string& raw ) {
-                        const std::string lower = ToLowerMaterialName( raw );
-                        return lower.find( "torch" ) != std::string::npos
-                            || lower.find( "fackel" ) != std::string::npos
-                            || lower.find( "candle" ) != std::string::npos
-                            || lower.find( "kerze" ) != std::string::npos
-                            || lower.find( "fire_" ) != std::string::npos
-                            || lower.find( "flame" ) != std::string::npos
-                            || lower.find( "flam" ) != std::string::npos
-                            || lower.find( "lamp" ) != std::string::npos
-                            || lower.find( "lantern" ) != std::string::npos;
-                    };
-                    flameNamed = checkFlameName( vob->GetName() );
-                    if ( !flameNamed ) {
-                        if ( zCVob* parent = vob->GetVobParent() ) {
-                            flameNamed = checkFlameName( parent->GetName() );
-                            if ( !flameNamed && parent->GetVisual() ) {
-                                if ( const char* objName = parent->GetVisual()->GetObjectName() )
-                                    flameNamed = checkFlameName( objName );
-                            }
-                        }
-                    }
-                    bool nearFlameVisual = false;
-                    if ( parentActorLight && warmTone && !flameNamed ) {
-                        const XMVECTOR lightPos = vob->GetPositionWorldXM();
-                        constexpr float kTorchFlameDistSq = 120.0f * 120.0f;
-                        for ( zCVob* pfxVob : Engine::GAPI->GetParticleEffectVobs() ) {
-                            if ( !pfxVob || !pfxVob->GetShowVisual() || !pfxVob->GetVisual() )
-                                continue;
-                            if ( XMVectorGetX( XMVector3LengthSq( pfxVob->GetPositionWorldXM() - lightPos ) ) > kTorchFlameDistSq )
-                                continue;
-                            auto* pfx = reinterpret_cast<zCParticleFX*>(pfxVob->GetVisual());
-                            if ( IsPfxFlameVisual( pfx, pfx->GetEmitter(), true ) ) {
-                                nearFlameVisual = true;
-                                break;
-                            }
-                        }
-                    }
-                    if ( warmTone && (flameNamed || (parentActorLight && nearFlameVisual)) ) {
+                // hand torches, FIREPLACE_NW_LAMP_01.ASC street lanterns, and non-magic dynamic
+                // flame lights so Gothic's colorAniList never flashes white/yellow/pink against
+                // our emissive PFX/TGA flames.
+                if ( !vi->IsRendererLight && !vi->CheckedRendererFlameProfile && !vi->IsVisualFXLight ) {
+                    const DWORD pfxFlameLightColor = zColor( 34, 152, 255, 255 ).dword;
+                    auto applyFlameProfile = [&]() {
                         vi->UseRendererFlameProfile = true;
-                        vi->RendererLightBaseColor = zColor( 34, 152, 255, 255 ).dword;
+                        vi->CheckedRendererFlameProfile = true;
+                        vi->RendererLightBaseColor = pfxFlameLightColor;
                         vi->RendererLightFlicker = true;
                         vi->RendererLightIntensity = 1.0f;
                         vi->RendererLightFlickerPhase = static_cast<float>(
                             (reinterpret_cast<uintptr_t>(vob) >> 4u) & 0xFFu ) * 0.071f;
+                    };
+                    auto checkLampName = []( const std::string& raw, const char* needle ) {
+                        return ToLowerMaterialName( raw ).find( needle ) != std::string::npos;
+                    };
+                    auto isExactFireplaceLamp = [&]( zCVob* candidate ) {
+                        if ( !candidate )
+                            return false;
+                        if ( checkLampName( candidate->GetName(), "fireplace_nw_lamp_01" ) )
+                            return true;
+                        if ( zCVisual* visual = candidate->GetVisual() ) {
+                            if ( const char* objName = visual->GetObjectName() )
+                                return checkLampName( objName, "fireplace_nw_lamp_01" );
+                        }
+                        return false;
+                    };
+                    const bool fireplaceLampMatch = isExactFireplaceLamp( vob )
+                        || isExactFireplaceLamp( vob->GetVobParent() );
+                    if ( fireplaceLampMatch ) {
+                        applyFlameProfile();
+                    } else if ( !vob->IsStatic() ) {
+                        const DWORD baseCol = vi->StableLightColor != 0u ? vi->StableLightColor : vob->GetLightColor();
+                        const unsigned int cr = (baseCol >> 16) & 0xFFu;
+                        const unsigned int cg = (baseCol >> 8) & 0xFFu;
+                        const unsigned int cb = baseCol & 0xFFu;
+                        const bool warmTone = (cr >= 120u && cr * 100u >= cg * 100u && cr * 100u >= cb * 140u);
+                        bool flameNamed = false;
+                        auto checkFlameName = []( const std::string& raw ) {
+                            const std::string lower = ToLowerMaterialName( raw );
+                            return lower.find( "torch" ) != std::string::npos
+                                || lower.find( "fackel" ) != std::string::npos
+                                || lower.find( "candle" ) != std::string::npos
+                                || lower.find( "kerze" ) != std::string::npos
+                                || lower.find( "fire_" ) != std::string::npos
+                                || lower.find( "flame" ) != std::string::npos
+                                || lower.find( "flam" ) != std::string::npos
+                                || lower.find( "lamp" ) != std::string::npos
+                                || lower.find( "lantern" ) != std::string::npos;
+                        };
+                        flameNamed = checkFlameName( vob->GetName() );
+                        if ( !flameNamed ) {
+                            if ( zCVob* parent = vob->GetVobParent() ) {
+                                flameNamed = checkFlameName( parent->GetName() );
+                                if ( !flameNamed && parent->GetVisual() ) {
+                                    if ( const char* objName = parent->GetVisual()->GetObjectName() )
+                                        flameNamed = checkFlameName( objName );
+                                }
+                            }
+                        }
+                        bool nearFlameVisual = false;
+                        if ( parentActorLight && warmTone && !flameNamed ) {
+                            const XMVECTOR lightPos = vob->GetPositionWorldXM();
+                            constexpr float kTorchFlameDistSq = 120.0f * 120.0f;
+                            for ( zCVob* pfxVob : Engine::GAPI->GetParticleEffectVobs() ) {
+                                if ( !pfxVob || !pfxVob->GetShowVisual() || !pfxVob->GetVisual() )
+                                    continue;
+                                if ( XMVectorGetX( XMVector3LengthSq( pfxVob->GetPositionWorldXM() - lightPos ) ) > kTorchFlameDistSq )
+                                    continue;
+                                auto* pfx = reinterpret_cast<zCParticleFX*>(pfxVob->GetVisual());
+                                if ( IsPfxFlameVisual( pfx, pfx->GetEmitter(), true ) ) {
+                                    nearFlameVisual = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if ( warmTone && (flameNamed || (parentActorLight && nearFlameVisual)) ) {
+                            applyFlameProfile();
+                        } else if ( parentActorLight && warmTone && !flameNamed && !nearFlameVisual
+                            && vi->FlameProfileRetryCount < 8u ) {
+                            // Unnamed actor torch lights can spawn a few frames before their flame PFX.
+                            ++vi->FlameProfileRetryCount;
+                        } else {
+                            vi->CheckedRendererFlameProfile = true;
+                        }
+                    } else {
+                        vi->CheckedRendererFlameProfile = true;
                     }
                 }
                 if ( vi->IsRendererLightSuppressed )

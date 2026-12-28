@@ -1359,9 +1359,17 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
     zSTRING mds = model->GetModelName();
     const char* visualName = mds.ToChar();
     zCArray<zCModelNodeInst*>* nodeList = model->GetNodeList();
+    if ( !nodeList || !nodeList->Array || nodeList->NumInArray <= 0 ) {
+        mds.Delete();
+        return;
+    }
+
+    std::vector<XMFLOAT4X4> boneTransforms;
+    model->GetBoneTransformsTo( boneTransforms );
+
     for ( int i = 0; i < nodeList->NumInArray; i++ ) {
         zCModelNodeInst* node = nodeList->Array[i];
-        if ( !node->NodeVisual )
+        if ( !node || !node->NodeVisual )
             continue;
 
         const char* ext = node->NodeVisual->GetFileExtension( 0 );
@@ -1376,13 +1384,10 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
         }
         XMFLOAT3* posList = visual->GetPositionList()->Array->toXMFLOAT3();
 
-        // Calculate transform for this node
-        zCModelNodeInst* parent = node->ParentNode;
-        if ( parent ) {
-            XMStoreFloat4x4( &node->TrafoObjToCam, XMLoadFloat4x4( &parent->TrafoObjToCam ) * XMLoadFloat4x4( &node->Trafo ) );
-        } else {
-            node->TrafoObjToCam = node->Trafo;
-        }
+        if ( static_cast<size_t>(i) >= boneTransforms.size() )
+            continue;
+
+        const XMMATRIX nodeTransformT = XMMatrixTranspose( XMLoadFloat4x4( &boneTransforms[static_cast<size_t>(i)] ) );
 
         std::vector<ExVertexStruct> vertices;
         std::vector<VERTEX_INDEX> indices;
@@ -1409,7 +1414,7 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
                 vertices.emplace_back();
 
                 ExVertexStruct& vx = vertices.back();
-                XMStoreFloat3( vx.Position.toXMFLOAT3(), XMVector3TransformCoord( XMLoadFloat3( &posList[wedge.position] ), XMMatrixTranspose( XMLoadFloat4x4( &node->TrafoObjToCam ) ) ) );
+                XMStoreFloat3( vx.Position.toXMFLOAT3(), XMVector3TransformCoord( XMLoadFloat3( &posList[wedge.position] ), nodeTransformT ) );
                 vx.TexCoord = wedge.texUV;
                 vx.Normal = wedge.normal;
                 vx.Color = 0xFFFFFFFF;

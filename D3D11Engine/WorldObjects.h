@@ -509,6 +509,7 @@ struct VobLightInfo {
     bool RendererLightFlicker = false;
     bool UseRendererFlameProfile = false;
     bool CheckedRendererFlameProfile = false;
+    unsigned char FlameProfileRetryCount = 0;
     float RendererLightIntensity = 1.0f;
     float RendererLightFlickerPhase = 0.0f;
     float RendererLightRange = 0.0f;

@@ -194,11 +194,12 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
     if ( any( activeLighting > 0 ) ) {
         float4 existing = RW_HDR[pixelCoord];
         float3 baseExisting = existing.rgb;
-        // Neutralize excess cool moonlight blue cast under strong warm firelight so amber + blue snow
-        // stays warm golden-amber instead of summing into magenta/lavender.
-        float warmExcess = saturate( (activeLighting.r - activeLighting.b) * 1.6f );
+        // Neutralize excess cool moonlight blue cast under warm firelight/lanterns across the
+        // entire cone (ratio-based so outer falloff under max() stays golden-amber instead of magenta).
+        float warmRatio = saturate( (activeLighting.r - activeLighting.b) / max( activeLighting.r, 0.05f ) );
+        float warmGate = smoothstep( 0.01f, 0.14f, activeLighting.r );
         float blueCast = max( baseExisting.b - max( baseExisting.r, baseExisting.g ), 0.0f );
-        baseExisting.b -= blueCast * saturate( warmExcess * 1.35f ) * 0.85f;
+        baseExisting.b -= blueCast * warmRatio * warmGate * 0.92f;
         if ( LimitLightIntensity ) {
             // Match legacy MAX blend: each light uses max(light, existing) individually.
             // Since we see all lights at once, take the per-light max.

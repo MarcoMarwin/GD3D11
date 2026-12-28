@@ -6,7 +6,6 @@
 #include "AlignedAllocator.h"
 #include "D3D11Effect.h"
 #include "D3D11Ocean.h"
-#include "D3D11SnowShell.h"
 #include "D3D11GShader.h"
 #include "D3D11LineRenderer.h"
 #include "D3D11PShader.h"
@@ -750,21 +749,31 @@ namespace
     bool EnsureStructuredMatrixBuffer(
         std::unique_ptr<D3D11VertexBuffer>& buffer,
         UINT matrixCount,
-        const char* debugName
+        const char* debugName,
+        bool* outRecreated = nullptr
     ) {
-        const UINT safeMatrixCount = std::max<UINT>( matrixCount, 1u );
-        const UINT requiredBytes = safeMatrixCount * static_cast<UINT>(sizeof( XMFLOAT4X4 ));
+        if ( outRecreated ) {
+            *outRecreated = false;
+        }
 
-        if ( !buffer || buffer->GetSizeInBytes() < requiredBytes ) {
+        const UINT safeMatrixCount = std::max<UINT>( matrixCount, 1u );
+        const UINT currentCapacity = buffer ? (buffer->GetSizeInBytes() / static_cast<UINT>(sizeof( XMFLOAT4X4 ))) : 0u;
+
+        if ( !buffer || currentCapacity < safeMatrixCount ) {
+            const UINT allocMatrixCount = std::max<UINT>( { safeMatrixCount, currentCapacity + currentCapacity / 2u, 1024u } );
+            const UINT allocBytes = allocMatrixCount * static_cast<UINT>(sizeof( XMFLOAT4X4 ));
             auto newBuffer = std::make_unique<D3D11VertexBuffer>();
             if ( XR_SUCCESS != newBuffer->Init(
                 nullptr,
-                requiredBytes,
+                allocBytes,
                 D3D11VertexBuffer::B_SHADER_RESOURCE,
                 D3D11VertexBuffer::U_DEFAULT,
                 D3D11VertexBuffer::CA_NONE,
                 debugName ? debugName : "SkeletalBoneStructuredBuffer",
                 sizeof( XMFLOAT4X4 ) ) ) {
+                return false;
+            }
+            if ( !newBuffer->GetVertexBuffer() || !newBuffer->GetShaderResourceView() ) {
                 return false;
             }
 
@@ -774,6 +783,9 @@ namespace
             }
 
             buffer = std::move( newBuffer );
+            if ( outRecreated ) {
+                *outRecreated = true;
+            }
         }
 
         return true;
@@ -802,6 +814,48 @@ namespace
         return XR_SUCCESS == buffer->UpdateBufferSubresource(
             matrices.data(),
             matrixCount * static_cast<UINT>(sizeof( XMFLOAT4X4 )) );
+    }
+
+    bool UploadStructuredMatrixBufferIncremental(
+        std::unique_ptr<D3D11VertexBuffer>& buffer,
+        const std::vector<XMFLOAT4X4>& matrices,
+        size_t& uploadedCount,
+        const char* debugName
+    ) {
+        const UINT matrixCount = static_cast<UINT>(matrices.size());
+        bool recreated = false;
+        if ( !EnsureStructuredMatrixBuffer( buffer, matrixCount, debugName, &recreated ) ) {
+            return false;
+        }
+
+        if ( recreated || uploadedCount > matrices.size() ) {
+            uploadedCount = 0;
+        }
+
+        if ( matrices.empty() ) {
+            if ( recreated || uploadedCount == 0 ) {
+                static const XMFLOAT4X4 identity = {
+                    1, 0, 0, 0,
+                    0, 1, 0, 0,
+                    0, 0, 1, 0,
+                    0, 0, 0, 1,
+                };
+                return XR_SUCCESS == buffer->UpdateBufferSubresource( &identity, sizeof( identity ) );
+            }
+            return true;
+        }
+
+        if ( uploadedCount < matrices.size() ) {
+            const UINT offsetBytes = static_cast<UINT>(uploadedCount * sizeof( XMFLOAT4X4 ));
+            const UINT sizeBytes = static_cast<UINT>((matrices.size() - uploadedCount) * sizeof( XMFLOAT4X4 ));
+            if ( XR_SUCCESS != buffer->UpdateBufferSubresourceRange(
+                matrices.data() + uploadedCount, offsetBytes, sizeBytes ) ) {
+                return false;
+            }
+            uploadedCount = matrices.size();
+        }
+
+        return true;
     }
 
     void PrintD3DFeatureLevel( D3D_FEATURE_LEVEL lvl ) {
@@ -930,7 +984,6 @@ D3D11GraphicsEngine::~D3D11GraphicsEngine() {
     DynamicWorldDepthBuffer.reset();
     m_FootprintTrackMaps[0].reset();
     m_FootprintTrackMaps[1].reset();
-    m_SnowShell.reset();
     m_FootprintMaxBlendState.Reset();
     ReflectionCube.Reset();
     GothicDepthBufferStateInfo::DeleteCachedObjects();
@@ -4660,14 +4713,25 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
             // is still advanced by the main pass; shadow callers pass false.
             vi->UpdateState();
 
+            const zCArray<zCModelNodeInst*>* nodeList = model->GetNodeList();
+            const unsigned int nodeCount = (nodeList && nodeList->Array && nodeList->NumInArray > 0)
+                ? static_cast<unsigned int>(std::min<int>( nodeList->NumInArray, NUM_MAX_BONES ))
+                : 0u;
+
             auto cacheIt = frameCache.skeletalBoneCache.find( vi );
             if ( cacheIt != frameCache.skeletalBoneCache.end()
-                && ( cacheIt->second.Model != model || cacheIt->second.VisualInfo != vi->VisualInfo ) ) {
-                // A visual can be replaced while a vob remains alive. Never
+                && ( cacheIt->second.Model != model
+                    || cacheIt->second.VisualInfo != vi->VisualInfo
+                    || cacheIt->second.NodeCount != nodeCount ) ) {
+                // A visual or node layout can change while a vob remains alive. Never
                 // reuse the old model's bone range for the new vertex layout.
                 cacheIt = frameCache.skeletalBoneCache.erase( cacheIt );
             }
             if ( cacheIt == frameCache.skeletalBoneCache.end() ) {
+                if ( nodeCount == 0u ) {
+                    cacheComplete = false;
+                    continue;
+                }
                 BoneTransformCache.clear();
                 model->GetBoneTransforms( &BoneTransformCache );
                 const int numBones = std::min<int>(
@@ -4685,6 +4749,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                 cached.Range.UseStructuredBones = 1u;
                 cached.Model = model;
                 cached.VisualInfo = vi->VisualInfo;
+                cached.NodeCount = static_cast<unsigned int>( numBones );
 
                 frameCache.skeletalBoneTransforms.insert(
                     frameCache.skeletalBoneTransforms.end(), transforms.begin(), transforms.end() );
@@ -4718,13 +4783,15 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
         }
 
         if ( cacheAdded || !frameCache.skeletalBonesUploaded ) {
-            const bool uploadedCurrent = UploadStructuredMatrixBuffer(
+            const bool uploadedCurrent = UploadStructuredMatrixBufferIncremental(
                 SkeletalBoneTransformsBuffer,
                 frameCache.skeletalBoneTransforms,
+                frameCache.skeletalBoneUploadedCount,
                 "SkeletalBoneTransformsBuffer" );
-            const bool uploadedPrevious = UploadStructuredMatrixBuffer(
+            const bool uploadedPrevious = UploadStructuredMatrixBufferIncremental(
                 SkeletalPrevBoneTransformsBuffer,
                 frameCache.skeletalPrevBoneTransforms,
+                frameCache.skeletalPrevBoneUploadedCount,
                 "SkeletalPrevBoneTransformsBuffer" );
 
             if ( !uploadedCurrent || !uploadedPrevious ) {
@@ -4811,6 +4878,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
     }
 
     const auto now = Engine::GAPI->GetTotalTimeDW();
+    const auto frameNumber = Engine::GAPI->GetFrameNumber();
 
     bool wantShader = true;
     if ( RenderingStage != DES_GHOST ) {
@@ -4950,9 +5018,9 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
             modelColor.w = vi->Vob->IsIndoorVob() ? 0.05f : 1.0f;
 
             if ( updateState ) {
-                if ( vi->LastAniUpdateFrame != now ) {
-                    vi->LastAniUpdateFrame = now;
-                    // Update attachments
+                if ( vi->LastAniUpdateFrame != frameNumber ) {
+                    vi->LastAniUpdateFrame = frameNumber;
+                    // Update attachments once per rendered frame (not per ms wall-clock tick).
                     model->UpdateAttachedVobs();
                 }
                 model->UpdateMeshLibTexAniState();
@@ -8602,23 +8670,6 @@ XRESULT D3D11GraphicsEngine::DrawWorldMesh( bool noTextures ) {
 /** Draws the given mesh infos as water */
 void D3D11GraphicsEngine::DrawWaterSurfaces() {
     DrawWaterSurfaces( nullptr, nullptr, nullptr, nullptr, nullptr, nullptr );
-}
-
-void D3D11GraphicsEngine::BuildSnowGeometry() {
-    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
-    if ( FeatureLevel10Compatibility || !settings.WeatherSnow3DShell ) {
-        if ( m_SnowShell )
-            m_SnowShell->Release();
-        return;
-    }
-    if ( !m_SnowShell )
-        m_SnowShell = std::make_unique<D3D11SnowShell>();
-    m_SnowShell->Build( *this );
-}
-
-void D3D11GraphicsEngine::DrawSnowGeometry() {
-    if ( m_SnowShell && m_SnowShell->IsActive() )
-        m_SnowShell->DrawGBuffer( *this );
 }
 
 void D3D11GraphicsEngine::SetupWaterVertexPipeline() {
@@ -15231,9 +15282,6 @@ XRESULT D3D11GraphicsEngine::OnVobRemovedFromWorld( zCVob* vob ) {
 void D3D11GraphicsEngine::OnWorldReset() {
     if ( Effects ) {
         Effects->InvalidateActorExposure( nullptr );
-    }
-    if ( m_SnowShell ) {
-        m_SnowShell->InvalidateHeightMap();
     }
     m_FootprintFadeAccumSeconds = 0.0f;
 }

@@ -296,7 +296,7 @@ public:
         return 2; // Allow leakage because it is only container for 3DS models(mob) - better than crash
     }
 
-    zCArray<zCModelNodeInst*>* GetNodeList() {
+    zCArray<zCModelNodeInst*>* GetNodeList() const {
         return reinterpret_cast<zCArray<zCModelNodeInst*>*>(THISPTR_OFFSET( GothicMemoryLocations::zCModel::Offset_NodeList ));
     }
 
@@ -321,30 +321,54 @@ public:
         reinterpret_cast<void( __fastcall* )( zCModel* )>( GothicMemoryLocations::zCModel::UpdateAttachedVobs )( this );
     }
 
-    /** Fills a vector of (viewspace) bone-transformation matrices for this frame */
-    void GetBoneTransforms( std::vector<XMFLOAT4X4>* transforms ) {
+    /** Computes model-space bone transforms into a caller-owned buffer without mutating
+        zCModelNodeInst::TrafoObjToCam (which ZenGin uses as its world-space node cache). */
+    void GetBoneTransformsTo( std::vector<XMFLOAT4X4>& transforms ) const {
         zCArray<zCModelNodeInst*>* nodeList = GetNodeList();
-        if ( !nodeList )
+        if ( !nodeList || !nodeList->Array || nodeList->NumInArray <= 0 )
             return;
 
         const auto num = nodeList->NumInArray;
         const auto array = nodeList->Array;
 
-        transforms->reserve( transforms->size() + num );
+        const size_t base = transforms.size();
+        transforms.resize( base + static_cast<size_t>(num) );
 
         for ( int i = 0; i < num; i++ ) {
-            zCModelNodeInst* node = array[i];
-            const zCModelNodeInst* parent = node->ParentNode;
-
-            // Calculate transform for this node
-            if ( parent ) {
-                XMStoreFloat4x4( &node->TrafoObjToCam, XMMatrixMultiply(XMLoadFloat4x4( &parent->TrafoObjToCam ) , XMLoadFloat4x4( &node->Trafo ) ) );
-            } else {
-                node->TrafoObjToCam = node->Trafo;
+            const zCModelNodeInst* node = array[i];
+            if ( !node ) {
+                XMStoreFloat4x4( &transforms[base + static_cast<size_t>(i)], XMMatrixIdentity() );
+                continue;
             }
 
-            transforms->push_back( node->TrafoObjToCam );
+            const zCModelNodeInst* parent = node->ParentNode;
+            if ( parent ) {
+                // The node list is parent-before-child (usually immediately preceding).
+                int parentIdx = -1;
+                for ( int j = i - 1; j >= 0; --j ) {
+                    if ( array[j] == parent ) {
+                        parentIdx = j;
+                        break;
+                    }
+                }
+                if ( parentIdx >= 0 ) {
+                    XMStoreFloat4x4( &transforms[base + static_cast<size_t>(i)],
+                        XMMatrixMultiply(
+                            XMLoadFloat4x4( &transforms[base + static_cast<size_t>(parentIdx)] ),
+                            XMLoadFloat4x4( &node->Trafo ) ) );
+                    continue;
+                }
+            }
+            transforms[base + static_cast<size_t>(i)] = node->Trafo;
         }
+    }
+
+    /** Fills a vector of model-space bone-transformation matrices for this frame */
+    void GetBoneTransforms( std::vector<XMFLOAT4X4>* transforms ) const {
+        if ( !transforms )
+            return;
+
+        GetBoneTransformsTo( *transforms );
     }
 
     const char* GetVisualName() {

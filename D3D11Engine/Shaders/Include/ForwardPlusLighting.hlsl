@@ -254,13 +254,10 @@ float3 FP_ComputeSunLighting(
     float3 V = normalize( -vsPosition );
     float3 wsViewDir = normalize( mul( float4( V, 0.0f ), SQ_InvView ).xyz );
     float snowViewDist = length( vsPosition );
-    float2 snowDriftXZ = wsPosition.xz;
-    diffuseColor = PLS_ApplyWinterSnowCoverWithParallax(
+    diffuseColor = PLS_ApplyWinterSnowCover(
         TX_RainShadowmap, SS_Comp, SQ_RainViewProj,
         wsPosition, wsNormal, preSnowDiffuse, effectiveSnowAccumulation,
-        vertLighting, vegetationBacklitMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnowCover, grassBaseProximity,
-        wsViewDir, snowViewDist, 4, snowDriftXZ );
-    float3 snowSurfacePos = float3( snowDriftXZ.x, wsPosition.y, snowDriftXZ.y );
+        vertLighting, vegetationBacklitMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnowCover, grassBaseProximity );
     diffuseColor = PLS_ApplySurfaceFootprintsWithNormal(
         TX_FootprintTrackMap, FP_SS_Linear,
         AC_FootprintTrackOriginAndSize, AC_FootprintTrackEnabled,
@@ -279,7 +276,7 @@ float3 FP_ComputeSunLighting(
     }
 
     float grassSnowCollarMask = PLS_GetGrassSnowCollarMask( snowCover, twoSidedBacklitMaterial, grassBaseProximity );
-    float3 snowNormalVS = PLS_GetGrassSnowLightingNormalVS( snowSurfacePos, normal, SQ_View, snowCover, grassSnowCollarMask, snowViewDist );
+    float3 snowNormalVS = PLS_GetGrassSnowLightingNormalVS( wsPosition, normal, SQ_View, snowCover, grassSnowCollarMask, snowViewDist );
     if ( dot( fpPerturbWS, fpPerturbWS ) > 1e-8f )
     {
         snowNormalVS = normalize( snowNormalVS + mul( float4( fpPerturbWS, 0.0f ), SQ_View ).xyz );
@@ -376,7 +373,7 @@ float3 FP_ComputeSunLighting(
         litPixel, preSnowDiffuse, normal, V, wsNormal, wsViewDir, wsPosition,
         npcMaterial, npcWetness, snowCover, lightColor.rgb, AC_LightPos.y, vertLighting );
     litPixel = PLS_ApplySnowSparkle(
-        litPixel, snowSurfacePos, snowViewDist, V, normal, snowCover,
+        litPixel, wsPosition, snowViewDist, V, normal, snowCover,
         sun, moonLightActive ? float3( 0.42f, 0.56f, 1.0f ) : lightColor.rgb );
 
     return litPixel;

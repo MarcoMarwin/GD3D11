@@ -235,88 +235,6 @@ void PLS_SnowValueNoiseGradOnly( float2 p, out float2 outGrad )
         h4.z * gc - (8.0f * h3.z * d.z) * c );
 }
 
-float PLS_SampleSnowDriftHeight( float2 xz )
-{
-    return 0.68f * PLS_SnowValueNoise( xz * 0.018f ) + 0.32f * PLS_SnowValueNoise( xz * 0.055f + 13.7f );
-}
-
-// Centered thin-blanket (up to ~6 cm peak-to-trough) near-field Snow-POM along the view ray.
-// Shifts world-space drift/grain coordinates while keeping RainShadowmap roof borders locked;
-// fades smoothly from 8 m to 22 m so shiftedXZ converges continuously to wsPosition.xz.
-// Sets outDriftHeight < 0 when skipped so callers know to sample at wsPosition.xz once.
-float2 PLS_ComputeSnowDriftParallaxXZ(
-    float3 wsPosition,
-    float3 wsNormal,
-    float3 wsViewDir,
-    float snowWeight,
-    float rawExposure,
-    float viewDistance,
-    int maxSteps,
-    out float outDriftHeight )
-{
-    outDriftHeight = -1.0f;
-    if ( maxSteps <= 0 || viewDistance >= 2200.0f || wsNormal.y < 0.22f || snowWeight <= 0.05f || rawExposure <= 0.05f )
-        return wsPosition.xz;
-
-    float slopeGate = smoothstep( 0.22f, 0.72f, wsNormal.y );
-    float snowBuild = smoothstep( 0.06f, 0.62f, saturate( snowWeight * rawExposure ) );
-    float distFade = 1.0f - smoothstep( 800.0f, 2200.0f, viewDistance );
-    float grazingFade = smoothstep( 0.14f, 0.42f, wsViewDir.y );
-    float reliefCm = 6.0f * slopeGate * snowBuild * distFade * grazingFade;
-    if ( reliefCm <= 0.08f )
-        return wsPosition.xz;
-
-    float2 rayHorizontalPerCm = (-wsViewDir.xz) / max( wsViewDir.y, 0.42f );
-    float2 spanXZ = rayHorizontalPerCm * reliefCm;
-
-    if ( maxSteps == 1 )
-    {
-        // Ultra-fast 1-step approximation for overlapping deferred point lights.
-        float h0 = PLS_SampleSnowDriftHeight( wsPosition.xz );
-        outDriftHeight = h0;
-        return wsPosition.xz + spanXZ * (0.5f - h0);
-    }
-
-    // Drop from 4 steps to 2 only once distFade < ~0.45 (< 2.7 cm relief) so there is no step pop.
-    int numSteps = (viewDistance < 1500.0f) ? maxSteps : min( maxSteps, 2 );
-    float layerDepth = 1.0f / (float)numSteps;
-    float2 deltaXZ = spanXZ * layerDepth;
-
-    float2 currentXZ = wsPosition.xz - 0.5f * spanXZ;
-    float currentDepth = 0.0f;
-    float currentH = PLS_SampleSnowDriftHeight( currentXZ );
-    float currentSurfDepth = 1.0f - currentH;
-
-    float2 prevXZ = currentXZ;
-    float prevDepth = 0.0f;
-    float prevSurfDepth = currentSurfDepth;
-    int step = 0;
-
-    [loop]
-    for ( ; step < numSteps && currentDepth < currentSurfDepth; ++step )
-    {
-        prevXZ = currentXZ;
-        prevDepth = currentDepth;
-        prevSurfDepth = currentSurfDepth;
-        currentXZ += deltaXZ;
-        currentDepth += layerDepth;
-        currentH = PLS_SampleSnowDriftHeight( currentXZ );
-        currentSurfDepth = 1.0f - currentH;
-    }
-
-    if ( step <= 0 )
-    {
-        outDriftHeight = currentH;
-        return currentXZ;
-    }
-
-    float afterDepth = currentSurfDepth - currentDepth;
-    float beforeDepth = prevSurfDepth - prevDepth;
-    float interp = saturate( afterDepth / (afterDepth - beforeDepth - 0.00001f) );
-    outDriftHeight = saturate( 1.0f - lerp( currentDepth, prevDepth, interp ) );
-    return lerp( currentXZ, prevXZ, interp );
-}
-
 static const float2 PLS_RAIN_OUTER_4[4] = {
     float2( -0.94201624f, -0.39906216f ), float2(  0.94558609f, -0.76890725f ),
     float2( -0.91588581f,  0.45771432f ), float2(  0.97484398f,  0.75648379f )
@@ -491,7 +409,7 @@ float PLS_GetWaterSurfaceSnowFactor(
     return lerp( 1.0f, waterSnow, edgeCoverage );
 }
 
-float3 PLS_ApplyWinterSnowCoverWithExposureCore(
+float3 PLS_ApplyWinterSnowCoverWithExposure(
     float rawExposure,
     float3 wsPosition,
     float3 wsNormal,
@@ -502,15 +420,10 @@ float3 PLS_ApplyWinterSnowCoverWithExposureCore(
     float twoSidedBacklitMaterial,
     float npcMaterial,
     out float outSnowCover,
-    float npcSnowCover,
-    float grassBaseProximity,
-    float3 wsViewDir,
-    float viewDistance,
-    int parallaxSteps,
-    out float2 outSnowDriftXZ )
+    float npcSnowCover = 0.0f,
+    float grassBaseProximity = 0.0f )
 {
     outSnowCover = 0.0f;
-    outSnowDriftXZ = wsPosition.xz;
 
     // NPCs & Monsters: figure-stable snow dusting on upper surfaces, anchored to texture detail and wsNormal.y
     // (no wsNormal.xz or world-position terms that swim when turning or walking).
@@ -554,28 +467,21 @@ float3 PLS_ApplyWinterSnowCoverWithExposureCore(
                          * saturate( (diffuseColor.g - diffuseColor.r * 0.78f) * 3.2f );
 
     bool isGrassFoliage = twoSidedBacklitMaterial > 0.5f;
-    bool skipSnowPom = isGrassFoliage || (vegetationMask > 0.35f);
     float ledgeGate = smoothstep( 0.06f, 0.18f, wsNormal.y );
     float edgeBand = smoothstep( 0.05f, 0.50f, rawExposure ) * (1.0f - smoothstep( 0.50f, 0.95f, rawExposure ));
     // Early-out steep bare walls when not inside roof/tree feather bands or foliage.
     if ( ledgeGate <= 0.001f && foliageFactor <= 0.001f && edgeBand <= 0.001f )
         return diffuseColor;
 
-    float pomDriftHeight = -1.0f;
-    float2 driftXZ = skipSnowPom
-        ? wsPosition.xz
-        : PLS_ComputeSnowDriftParallaxXZ( wsPosition, wsNormal, wsViewDir, snowWeight, rawExposure, viewDistance, parallaxSteps, pomDriftHeight );
-    outSnowDriftXZ = driftXZ;
-
     // World-space multi-scale wind drift & crisp 4-12 cm snow-grain shading
-    float2 driftCoord = driftXZ + float2( wsPosition.y * 0.45f, -wsPosition.y * 0.35f );
+    float2 driftCoord = wsPosition.xz + float2( wsPosition.y * 0.45f, -wsPosition.y * 0.35f );
     float macroNoise   = PLS_SnowValueNoise( driftCoord * 0.0042f );
     float midNoise     = PLS_SnowValueNoise( driftCoord * 0.0175f + 17.3f );
     float fineClump    = PLS_SnowValueNoise( driftCoord * 0.0620f + 73.1f );
-    float crystalMicro = PLS_SnowValueNoise( driftXZ * 0.2100f + float2( wsPosition.y * 0.15f, 119.3f ) );
+    float crystalMicro = PLS_SnowValueNoise( wsPosition.xz * 0.2100f + float2( wsPosition.y * 0.15f, 119.3f ) );
     float2 duneCoord = float2(
-        dot( driftXZ, float2( 0.86f, 0.51f ) ),
-        dot( driftXZ, float2( -0.51f, 0.86f ) ) ) * 0.0095f + wsPosition.y * 0.008f;
+        dot( wsPosition.xz, float2( 0.86f, 0.51f ) ),
+        dot( wsPosition.xz, float2( -0.51f, 0.86f ) ) ) * 0.0095f + wsPosition.y * 0.008f;
     float duneWave = PLS_SnowValueNoise( duneCoord + 9.1f );
     float macroDrift = macroNoise * 0.44f + midNoise * 0.32f + duneWave * 0.24f;
     float fineGrain = fineClump * 0.58f + crystalMicro * 0.42f;
@@ -636,11 +542,7 @@ float3 PLS_ApplyWinterSnowCoverWithExposureCore(
 
     // Gentle relief bias + wide feather prevent sharp luma contour rings in partial transitions.
     float driftPattern = macroDrift * 0.52f + fineGrain * 0.48f;
-    // Align hollow/crest shading with the exact Snow-POM & NormalVS heightfield (reuse POM result when present).
-    float driftHeight = (pomDriftHeight >= 0.0f) ? pomDriftHeight : PLS_SampleSnowDriftHeight( driftXZ );
-    float driftRelief = driftHeight * 0.72f + crystalMicro * 0.28f;
-    // Cool ambient shading inside snow hollows vs. crisp powder crests reinforces thin-blanket 3D depth.
-    float3 grainShade = lerp( float3( 0.86f, 0.89f, 0.95f ), float3( 1.03f, 1.03f, 1.03f ), driftRelief );
+    float grainShade = lerp( 0.89f, 1.05f, duneWave * 0.28f + midNoise * 0.22f + fineClump * 0.26f + crystalMicro * 0.24f );
     float surfaceRelief = saturate( luma * 1.35f );
     float creviceBias = (1.0f - surfaceRelief) * 0.09f;
     float vegSettlingBias = isGrassFoliage
@@ -659,7 +561,7 @@ float3 PLS_ApplyWinterSnowCoverWithExposureCore(
     float earlySpecks = 0.0f;
     if ( localSnowWeight < 0.35f && rawCover < 0.75f )
     {
-        float speckGrain = PLS_SnowValueNoise( driftXZ * 0.34f + float2( 31.7f, 89.2f ) );
+        float speckGrain = PLS_SnowValueNoise( wsPosition.xz * 0.34f + float2( 31.7f, 89.2f ) );
         float speckPeak = crystalMicro * speckGrain + (fineClump - 0.5f) * 0.14f + creviceBias * 0.45f;
         float speckStart = smoothstep( 0.006f, 0.065f, localSnowWeight );
         float speckThresh = lerp( 0.68f, 0.30f, saturate( localSnowWeight * 3.2f ) );
@@ -679,13 +581,13 @@ float3 PLS_ApplyWinterSnowCoverWithExposureCore(
     baseDiffuse *= (1.0f - fringe * 0.14f);
 
     // Sculpted wind-dune & snow-grain relief shading + cool powder albedo matching landed flakes.
-    float reliefTint = lerp( 0.88f, 1.0f, lerp( surfaceRelief, 1.0f, snowCover * 0.78f ) );
+    float reliefTint = lerp( 0.90f, 1.0f, lerp( surfaceRelief, 1.0f, snowCover * 0.82f ) );
     float3 snowAlbedo = float3( 0.70f, 0.73f, 0.76f ) * grainShade * reliefTint;
     outSnowCover = snowCover;
     return lerp( baseDiffuse, snowAlbedo, snowCover );
 }
 
-float3 PLS_ApplyWinterSnowCoverWithParallax(
+float3 PLS_ApplyWinterSnowCover(
     Texture2D rainShadowmap,
     SamplerComparisonState compSampler,
     matrix rainViewProj,
@@ -698,22 +600,15 @@ float3 PLS_ApplyWinterSnowCoverWithParallax(
     float twoSidedBacklitMaterial,
     float npcMaterial,
     out float outSnowCover,
-    float npcSnowCover,
-    float grassBaseProximity,
-    float3 wsViewDir,
-    float viewDistance,
-    int parallaxSteps,
-    out float2 outSnowDriftXZ )
+    float npcSnowCover = 0.0f,
+    float grassBaseProximity = 0.0f )
 {
     outSnowCover = 0.0f;
-    outSnowDriftXZ = wsPosition.xz;
     if ( npcMaterial > 0.5f )
     {
-        return PLS_ApplyWinterSnowCoverWithExposureCore(
+        return PLS_ApplyWinterSnowCoverWithExposure(
             1.0f, wsPosition, wsNormal, diffuseColor, snowAccumulation,
-            vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
-            outSnowCover, npcSnowCover, grassBaseProximity,
-            wsViewDir, viewDistance, 0, outSnowDriftXZ );
+            vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, outSnowCover, npcSnowCover, grassBaseProximity );
     }
 
     float snowWeight = saturate( snowAccumulation );
@@ -728,11 +623,9 @@ float3 PLS_ApplyWinterSnowCoverWithParallax(
     if ( rawExposure <= 0.001f )
         return diffuseColor;
 
-    return PLS_ApplyWinterSnowCoverWithExposureCore(
+    return PLS_ApplyWinterSnowCoverWithExposure(
         rawExposure, wsPosition, wsNormal, diffuseColor, snowWeight,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial,
-        outSnowCover, npcSnowCover, grassBaseProximity,
-        wsViewDir, viewDistance, parallaxSteps, outSnowDriftXZ );
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, outSnowCover, npcSnowCover, grassBaseProximity );
 }
 
 void PLS_ApplyNpcWetness(
@@ -1243,13 +1136,10 @@ void PLS_PrepareDeferredPointLightSurfaceEx(
 
     float3 preSnowDiffuse = diffuseColor;
     float snowCover = 0.0f;
-    float2 unusedDriftXZ;
-    int plParallaxSteps = (viewDistance < 2200.0f) ? 1 : 0;
-    diffuseColor = PLS_ApplyWinterSnowCoverWithExposureCore(
+    diffuseColor = PLS_ApplyWinterSnowCoverWithExposure(
         sharedExposure,
         wsPosition, wsNormal, preSnowDiffuse, effectiveSnowAccum,
-        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity,
-        wsViewDir, viewDistance, plParallaxSteps, unusedDriftXZ );
+        vertLighting, vegetationMask, twoSidedBacklitMaterial, npcMaterial, snowCover, npcSnow, grassBaseProximity );
     diffuseColor = PLS_ApplySurfaceFootprintsWithNormal(
         footprintTrackMap, linearSampler,
         footprintOriginAndSize, footprintEnabled,

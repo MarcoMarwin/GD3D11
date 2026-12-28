@@ -34,8 +34,6 @@ enum class VShaderID : size_t {
     VS_FootprintScroll,
     VS_FootprintStamp,
     VS_UnderwaterBubbles,
-    VS_SnowHeight,
-    VS_SnowGrid,
     COUNT
 };
 
@@ -115,8 +113,6 @@ enum class PShaderID : size_t {
     PS_FP_DiffuseNormalmappedAlphaTest,
     PS_FP_DiffuseNormalmappedAlphaTestFxMap,
     PS_FP_ShadowMask,
-    PS_SnowHeight,
-    PS_SnowGrid,
     COUNT
 };
 
@@ -159,10 +155,6 @@ enum class CShaderID : size_t {
     CS_OceanResolve,
     CS_OceanMip,
     CS_LowCloudNoise,
-    CS_SnowFieldRaw,
-    CS_SnowFieldBlurX,
-    CS_SnowFieldBlurY,
-    CS_SnowGrid,
     COUNT
 };
 
