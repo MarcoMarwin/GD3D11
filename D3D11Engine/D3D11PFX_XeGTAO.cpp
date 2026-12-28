@@ -14,6 +14,7 @@
 #include "RenderToTextureBuffer.h"
 #include "Shaders/XeGTAO/XeGTAO.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -35,8 +36,10 @@ namespace {
         int Height;
         float HistoryWeight;
         float DepthTolerance;
+        XMFLOAT2 PrevJitterOffset;
+        XMFLOAT2 Padding;
     };
-    static_assert(sizeof(GTAOTemporalCB) == 96, "GTAOTemporalCB must match CS_PFX_XeGTAO_Temporal.hlsl (96 B)");
+    static_assert(sizeof(GTAOTemporalCB) == 112, "GTAOTemporalCB must match CS_PFX_XeGTAO_Temporal.hlsl (112 B)");
 }
 
 D3D11PFX_XeGTAO::D3D11PFX_XeGTAO( D3D11PfxRenderer* renderer )
@@ -295,24 +298,48 @@ XRESULT D3D11PFX_XeGTAO::Render( ID3D11ShaderResourceView* depthSRV,
 
     AOTermTexture* source = &m_aoTermA;
     AOTermTexture* destination = &m_aoTermB;
+    for ( int pass = 0; pass < gtaoSettings.DenoisePasses; ++pass ) {
+        const bool lastPass = pass == gtaoSettings.DenoisePasses - 1;
+        auto denoise = lastPass ? denoiseLastPass : denoisePass;
+        denoise->Apply();
+        denoise->GetBuffer( "GTAOConstantBuffer" ).Update( &constants ).Bind();
+        ID3D11ShaderResourceView* denoiseSRVs[2] = { source->uintSRV.Get(), m_edgesSRV.Get() };
+        context->CSSetShaderResources( 0, 2, denoiseSRVs );
+        ID3D11UnorderedAccessView* outputUAV = destination->uintUAV.Get();
+        context->CSSetUnorderedAccessViews( 0, 1, &outputUAV, nullptr );
+        context->Dispatch( (resolution.x + 15) / 16, (resolution.y + 7) / 8, 1 );
+        context->CSSetUnorderedAccessViews( 0, 1, nullUAVs, nullptr );
+        context->CSSetShaderResources( 0, 8, nullSRVs );
+        std::swap( source, destination );
+    }
+
+    // Run temporal accumulation AFTER spatial denoise so the 3x3 neighborhood clamp operates
+    // on clean denoised AO instead of noisy raw taps, eliminating dark ghosting trails.
     if ( temporalReady ) {
         XMFLOAT3 camPosXM;
         XMFLOAT3 camFwdXM;
         XMStoreFloat3( &camPosXM, Engine::GAPI->GetCameraPositionXM() );
         // GetViewMatrixXM() is transposed (column-major): camera forward is column 2 of viewInv -> row 2 of transpose(viewInv).
         const XMMATRIX invViewT = XMMatrixTranspose( XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() ) );
-        XMStoreFloat3( &camFwdXM, XMVector3Normalize( invViewT.r[2] ) );
+        XMStoreFloat3( &camFwdXM, XMVector3Normalize( XMVectorSetW( invViewT.r[2], 0.0f ) ) );
         const float3 camPos = float3( camPosXM.x, camPosXM.y, camPosXM.z );
         const float3 camFwd = float3( camFwdXM.x, camFwdXM.y, camFwdXM.z );
 
         bool resetHistory = !m_hasHistory;
+        float motionDamp = 0.0f;
         if ( m_hasHistory ) {
             const float dx = camPos.x - m_prevCamPos.x;
             const float dy = camPos.y - m_prevCamPos.y;
             const float dz = camPos.z - m_prevCamPos.z;
+            const float distSq = dx * dx + dy * dy + dz * dz;
             const float fwdDot = camFwd.x * m_prevCamForward.x + camFwd.y * m_prevCamForward.y + camFwd.z * m_prevCamForward.z;
-            if ( (dx * dx + dy * dy + dz * dz) > (1500.0f * 1500.0f) || fwdDot < -0.25f ) {
+            if ( distSq > (1500.0f * 1500.0f) || fwdDot < 0.50f ) {
                 resetHistory = true;
+            } else {
+                const float rotTurn = std::clamp( (1.0f - fwdDot) * 20.0f, 0.0f, 1.0f );
+                const float camSpeed = std::sqrt( distSq );
+                const float moveFactor = std::clamp( (camSpeed - 8.0f) / 60.0f, 0.0f, 1.0f );
+                motionDamp = std::max( rotTurn, moveFactor );
             }
         }
         m_prevCamPos = camPos;
@@ -337,16 +364,30 @@ XRESULT D3D11PFX_XeGTAO::Render( ID3D11ShaderResourceView* depthSRV,
             : XMLoadFloat4x4( &m_prevViewProj );
         // Row-vector HLSL mul(v, Reprojection) expects prevVP * currInvVP stored row-major on CPU.
         const XMMATRIX reprojection = XMMatrixMultiply( prevVP, currInvVP );
+        const XMFLOAT2 prevJitterOffset = resetHistory ? jitterOffset : m_prevJitterOffset;
         m_prevViewProj = currVPData;
+        m_prevJitterOffset = jitterOffset;
+
+        // Scale down XeGTAO history when FSR3 renders at lower internal resolution so double
+        // temporal accumulation (XeGTAO -> FSR3) never produces long AO smears on pans.
+        const INT2 displaySize = engine->GetBackbufferResolution();
+        const float renderScale = (displaySize.x > 0)
+            ? std::clamp( static_cast<float>(resolution.x) / static_cast<float>(displaySize.x), 0.25f, 1.0f )
+            : 1.0f;
+        const float upscalerHistoryScale = 0.60f + 0.40f * renderScale;
+        const float historyWeight = resetHistory
+            ? 0.0f
+            : (0.72f * upscalerHistoryScale * (1.0f - motionDamp * 0.85f));
 
         GTAOTemporalCB tcb = {};
         XMStoreFloat4x4( &tcb.Reprojection, reprojection );
         tcb.JitterOffset = jitterOffset;
+        tcb.PrevJitterOffset = prevJitterOffset;
         tcb.InvSize = XMFLOAT2( 1.0f / static_cast<float>(resolution.x), 1.0f / static_cast<float>(resolution.y) );
         tcb.Width = resolution.x;
         tcb.Height = resolution.y;
-        tcb.HistoryWeight = resetHistory ? 0.0f : 0.85f;
-        tcb.DepthTolerance = 0.03f;
+        tcb.HistoryWeight = historyWeight;
+        tcb.DepthTolerance = 0.015f;
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if ( SUCCEEDED( context->Map( m_temporalCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ) ) {
@@ -360,7 +401,7 @@ XRESULT D3D11PFX_XeGTAO::Render( ID3D11ShaderResourceView* depthSRV,
             ID3D11Buffer* tcbPtr = m_temporalCB.Get();
             context->CSSetConstantBuffers( 0, 1, &tcbPtr );
             ID3D11ShaderResourceView* tSrvs[6] = {
-                m_aoTermA.uintSRV.Get(),
+                source->uintSRV.Get(),
                 histPrev.aoSRV.Get(),
                 m_workingDepthSRV.Get(),
                 depthSRV,
@@ -368,7 +409,7 @@ XRESULT D3D11PFX_XeGTAO::Render( ID3D11ShaderResourceView* depthSRV,
                 histPrev.depthSRV.Get()
             };
             ID3D11UnorderedAccessView* tUavs[3] = {
-                m_aoTermB.uintUAV.Get(),
+                destination->uintUAV.Get(),
                 histNext.aoUAV.Get(),
                 histNext.depthUAV.Get()
             };
@@ -386,21 +427,6 @@ XRESULT D3D11PFX_XeGTAO::Render( ID3D11ShaderResourceView* depthSRV,
         }
     } else {
         m_hasHistory = false;
-    }
-
-    for ( int pass = 0; pass < gtaoSettings.DenoisePasses; ++pass ) {
-        const bool lastPass = pass == gtaoSettings.DenoisePasses - 1;
-        auto denoise = lastPass ? denoiseLastPass : denoisePass;
-        denoise->Apply();
-        denoise->GetBuffer( "GTAOConstantBuffer" ).Update( &constants ).Bind();
-        ID3D11ShaderResourceView* denoiseSRVs[2] = { source->uintSRV.Get(), m_edgesSRV.Get() };
-        context->CSSetShaderResources( 0, 2, denoiseSRVs );
-        ID3D11UnorderedAccessView* outputUAV = destination->uintUAV.Get();
-        context->CSSetUnorderedAccessViews( 0, 1, &outputUAV, nullptr );
-        context->Dispatch( (resolution.x + 15) / 16, (resolution.y + 7) / 8, 1 );
-        context->CSSetUnorderedAccessViews( 0, 1, nullUAVs, nullptr );
-        context->CSSetShaderResources( 0, 8, nullSRVs );
-        std::swap( source, destination );
     }
     context->CSSetShader( nullptr, nullptr, 0 );
     ID3D11Buffer* nullCSCB = nullptr;

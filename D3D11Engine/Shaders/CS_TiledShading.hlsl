@@ -194,18 +194,16 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
     if ( any( activeLighting > 0 ) ) {
         float4 existing = RW_HDR[pixelCoord];
         float3 baseExisting = existing.rgb;
-        // DrawWorldLights now runs before DrawPointlightLights, so existing.rgb carries
-        // the real cool blue moonlight base. Suppress that blue cast smoothly toward a
-        // warm-neutral base under warm firelight/lanterns so orange + blue never mixes
-        // into magenta/pink on night snow.
-        float warmRatio = saturate( (activeLighting.r - activeLighting.b) / max( activeLighting.r, 0.05f ) );
-        float warmGate = smoothstep( 0.005f, 0.09f, activeLighting.r );
-        float blueExcessNorm = (baseExisting.b - min( baseExisting.r, baseExisting.g )) / max( baseExisting.b, 0.02f );
-        float blueCastGate = smoothstep( 0.02f, 0.18f, blueExcessNorm );
+        // Gently pull excess cool blue moonlight toward neutral gray (never yellow!) in
+        // proportion to the actual warm light intensity so snow avoids magenta without
+        // creating mustard-yellow bands or harsh orange-vs-blue shadow cutouts.
+        float lightLuma = dot( activeLighting, float3( 0.2126f, 0.7152f, 0.0722f ) );
         float baseLuma = dot( baseExisting, float3( 0.2126f, 0.7152f, 0.0722f ) );
-        float3 warmNeutralBase = baseLuma * float3( 1.0f, 0.90f, 0.70f );
-        float neutralize = saturate( warmRatio * warmGate * blueCastGate * 1.15f );
-        baseExisting = lerp( baseExisting, warmNeutralBase, neutralize );
+        float warmRatio = saturate( (activeLighting.r - activeLighting.b) / max( activeLighting.r, 0.05f ) );
+        float blueExcess = max( baseExisting.b - baseExisting.g, 0.0f );
+        float coolWeight = smoothstep( 0.0f, max( baseLuma * 2.0f, 0.06f ), blueExcess );
+        float replaceT = saturate( lightLuma / max( baseLuma * 2.5f + 0.08f, 0.08f ) ) * warmRatio * coolWeight;
+        baseExisting = lerp( baseExisting, baseLuma.xxx, replaceT * 0.78f );
         bool moonLightActive = AC_MoonVisibility > AC_SunVisibility;
         if ( LimitLightIntensity && moonLightActive ) {
             // At night, MAX prevents bright overlap blowouts and keeps amber hues pure on snow.

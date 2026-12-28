@@ -45,7 +45,9 @@ void D3D11TemporalState::AdvanceJitter() {
     XMFLOAT3 camPos;
     XMFLOAT3 camForward;
     XMStoreFloat3( &camPos, Engine::GAPI->GetCameraPositionXM() );
-    XMStoreFloat3( &camForward, XMVector3Normalize( XMMatrixInverse( nullptr, view ).r[2] ) );
+    // GetViewMatrixXM() is transposed (column-major): forward is column 2 of viewInv -> row 2 of transpose(viewInv).
+    const XMMATRIX invViewT = XMMatrixTranspose( XMMatrixInverse( nullptr, view ) );
+    XMStoreFloat3( &camForward, XMVector3Normalize( XMVectorSetW( invViewT.r[2], 0.0f ) ) );
     if ( !m_HasPrevCamera ) {
         m_ResetPending = true;
         m_HasPrevCamera = true;

@@ -298,14 +298,13 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 	if (pixelDistZ < 6000.0f) 
 	{
 		float3 pointLit = FP_ComputePointLighting(wsPosition, vsPosition, nrm, float4(color.rgb, Input.vDiffuse.a), specIntensity, specPower, Input.vPosition.xy, twoSidedBacklitMaterial, npcMaterial, vegetationBacklitMask, fpSnowCover, fpFootprintShadow, npcMaterial > 0.5f ? 0.0f : saturate(MI_WetGroundSSRStrength), fpPerturbWS);
-		float warmRatio = saturate( (pointLit.r - pointLit.b) / max( pointLit.r, 0.05f ) );
-		float warmGate = smoothstep( 0.005f, 0.09f, pointLit.r );
-		float blueExcessNorm = (litPixel.b - min( litPixel.r, litPixel.g )) / max( litPixel.b, 0.02f );
-		float blueCastGate = smoothstep( 0.02f, 0.18f, blueExcessNorm );
+		float lightLuma = dot( pointLit, float3( 0.2126f, 0.7152f, 0.0722f ) );
 		float baseLuma = dot( litPixel, float3( 0.2126f, 0.7152f, 0.0722f ) );
-		float3 warmNeutralBase = baseLuma * float3( 1.0f, 0.90f, 0.70f );
-		float neutralize = saturate( warmRatio * warmGate * blueCastGate * 1.15f );
-		litPixel = lerp( litPixel, warmNeutralBase, neutralize );
+		float warmRatio = saturate( (pointLit.r - pointLit.b) / max( pointLit.r, 0.05f ) );
+		float blueExcess = max( litPixel.b - litPixel.g, 0.0f );
+		float coolWeight = smoothstep( 0.0f, max( baseLuma * 2.0f, 0.06f ), blueExcess );
+		float replaceT = saturate( lightLuma / max( baseLuma * 2.5f + 0.08f, 0.08f ) ) * warmRatio * coolWeight;
+		litPixel = lerp( litPixel, baseLuma.xxx, replaceT * 0.78f );
 		litPixel += pointLit;
 	}
 

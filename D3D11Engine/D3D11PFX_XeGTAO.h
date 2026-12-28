@@ -13,7 +13,10 @@ public:
                     ID3D11ShaderResourceView* normalsSRV,
                     ID3D11ShaderResourceView* npcMaskSRV,
                     ID3D11RenderTargetView* outputRTV );
-    void ResetHistory() { m_hasHistory = false; }
+    void ResetHistory() {
+        m_hasHistory = false;
+        m_prevJitterOffset = XMFLOAT2( 0.0f, 0.0f );
+    }
 
 private:
     struct AOTermTexture {
@@ -44,6 +47,7 @@ private:
     uint32_t m_historyIndex = 0;
     bool m_hasHistory = false;
     XMFLOAT4X4 m_prevViewProj = {};
+    XMFLOAT2 m_prevJitterOffset = XMFLOAT2( 0.0f, 0.0f );
     float3 m_prevCamPos = float3( 0.0f, 0.0f, 0.0f );
     float3 m_prevCamForward = float3( 0.0f, 0.0f, 1.0f );
 

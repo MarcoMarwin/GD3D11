@@ -8,13 +8,15 @@
 
 cbuffer GTAOTemporalCB : register( b0 )
 {
-    float4x4 Reprojection;   // CPU stores prevVP * currInvVP (HLSL column-major reads transpose -> row-vec mul)
-    float2   JitterOffset;   // UV offset matching PS_PFX_SkyVelocity (currentUV = uv - JitterOffset)
-    float2   InvSize;        // (1/width, 1/height)
+    float4x4 Reprojection;      // CPU stores prevVP * currInvVP (HLSL column-major reads transpose -> row-vec mul)
+    float2   JitterOffset;      // Current UV offset matching PS_PFX_SkyVelocity (unjitUV = uv - JitterOffset)
+    float2   InvSize;           // (1/width, 1/height)
     int      Width;
     int      Height;
-    float    HistoryWeight;  // 0 on reset/first frame, ~0.85 during steady frames
-    float    DepthTolerance; // Relative view-Z rejection threshold (0.03)
+    float    HistoryWeight;     // 0 on reset, scaled down by camera motion and FSR3 render scale
+    float    DepthTolerance;    // Relative view-Z rejection threshold (0.015)
+    float2   PrevJitterOffset;  // Previous frame's UV offset to sample jittered history accurately
+    float2   Padding;
 };
 
 Texture2D<uint>  g_srcCurrentAO    : register( t0 ); // R8_UINT (0..255)
@@ -63,11 +65,12 @@ void CSTemporalPass( uint2 dtid : SV_DispatchThreadID )
     {
         const float2 prevNDC = prevClip.xy / prevClip.w;
         const float2 prevUV = float2( prevNDC.x * 0.5f + 0.5f, 1.0f - ( prevNDC.y * 0.5f + 0.5f ) );
+        const float2 prevHistUV = prevUV + PrevJitterOffset;
         const float expectedZ = viewZ * prevClip.w;
 
-        if ( all( prevUV >= 0.0f ) && all( prevUV <= 1.0f ) && expectedZ > 1.0e-4f )
+        if ( all( prevHistUV >= 0.0f ) && all( prevHistUV <= 1.0f ) && expectedZ > 1.0e-4f )
         {
-            const float2 prevPx = prevUV * float2( Width, Height ) - 0.5f;
+            const float2 prevPx = prevHistUV * float2( Width, Height ) - 0.5f;
             const int2 base = int2( floor( prevPx ) );
             const float2 f = prevPx - float2( base );
 
