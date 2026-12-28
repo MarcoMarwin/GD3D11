@@ -140,27 +140,26 @@ float4 DoFUpsampleBlur( Texture2D blurTex, SamplerState ss, float2 uv, bool skyP
 {
     float2 size;
     blurTex.GetDimensions( size.x, size.y );
-    float2 f = frac( uv * size - 0.5f );
+    float2 pos = uv * size - 0.5f;
+    float2 base = floor( pos );
+    float2 f = pos - base;
 
-    // Gather order: x = (-0.5, 0.5), y = (0.5, 0.5), z = (0.5, -0.5), w = (-0.5, -0.5)
+    // Derive bilinear weights and integer texel loads from the exact same floor/fraction pair
+    // so shader float math can never disagree with hardware Gather() snapping at odd-resolution
+    // center boundaries (e.g. x = 0.5 vertical seam under FSR 3).
+    int2 maxCoord = max( int2( size ) - int2( 1, 1 ), int2( 0, 0 ) );
+    int2 basePx = int2( base );
+    float4 s00 = blurTex.Load( int3( clamp( basePx,                  int2( 0, 0 ), maxCoord ), 0 ) );
+    float4 s10 = blurTex.Load( int3( clamp( basePx + int2( 1, 0 ),   int2( 0, 0 ), maxCoord ), 0 ) );
+    float4 s01 = blurTex.Load( int3( clamp( basePx + int2( 0, 1 ),   int2( 0, 0 ), maxCoord ), 0 ) );
+    float4 s11 = blurTex.Load( int3( clamp( basePx + int2( 1, 1 ),   int2( 0, 0 ), maxCoord ), 0 ) );
+
+    // Order: x = (0, 1), y = (1, 1), z = (1, 0), w = (0, 0)
     float4 bilinear = float4( ( 1.0f - f.x ) * f.y, f.x * f.y, f.x * ( 1.0f - f.y ), ( 1.0f - f.x ) * ( 1.0f - f.y ) );
-#if FEATURE_LEVEL_10
-    float2 texelCoord = floor( uv * size - 0.5f ) + 0.5f;
-    float2 invSize = 1.0f / size;
-    float4 s0 = blurTex.SampleLevel( ss, ( texelCoord + float2( 0.0f, 1.0f ) ) * invSize, 0 );
-    float4 s1 = blurTex.SampleLevel( ss, ( texelCoord + float2( 1.0f, 1.0f ) ) * invSize, 0 );
-    float4 s2 = blurTex.SampleLevel( ss, ( texelCoord + float2( 1.0f, 0.0f ) ) * invSize, 0 );
-    float4 s3 = blurTex.SampleLevel( ss, texelCoord * invSize, 0 );
-    float4 r = float4( s0.r, s1.r, s2.r, s3.r );
-    float4 g = float4( s0.g, s1.g, s2.g, s3.g );
-    float4 b = float4( s0.b, s1.b, s2.b, s3.b );
-    float4 a = float4( s0.a, s1.a, s2.a, s3.a );
-#else
-    float4 r = blurTex.GatherRed( ss, uv );
-    float4 g = blurTex.GatherGreen( ss, uv );
-    float4 b = blurTex.GatherBlue( ss, uv );
-    float4 a = blurTex.GatherAlpha( ss, uv );
-#endif
+    float4 r = float4( s01.r, s11.r, s10.r, s00.r );
+    float4 g = float4( s01.g, s11.g, s10.g, s00.g );
+    float4 b = float4( s01.b, s11.b, s10.b, s00.b );
+    float4 a = float4( s01.a, s11.a, s10.a, s00.a );
     float4 isSky = step( DOF_SKY_ALPHA_MIN, a );
 
     if ( skyPixel )

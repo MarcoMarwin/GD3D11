@@ -1388,22 +1388,11 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             }
         }
 
-        // Intersect the reflected water ray against the 3D LowCloud altitude (including the same
-        // Earth-curvature horizon drop used by ComputeWorldLowCloudVolumeWithSteps) so clouds on screen
-        // reflect with true 3D parallax instead of sliding upward as camera altitude changes.
-        float lcHeightScale = max(0.35f, AC_LowCloudHeightScale);
-        float lcDistScale = max(0.45f, AC_LowCloudDistanceScale);
-        float cloudLayerY = RI_CloudBaseHeight + 2600.0f * lcHeightScale;
-        float cloudDeltaY = max(cloudLayerY - Input.vWorldPosition.y, 1200.0f * lcHeightScale);
-        float maxCloudRayDist = 84000.0f * lcDistScale;
-        float tCloud = min(cloudDeltaY / max(skyDir.y, 0.002f), maxCloudRayDist);
-        float hitCamDist = length((Input.vWorldPosition + skyDir * tCloud) - RI_CameraPosition);
-        float horizonFactor = saturate(max(hitCamDist - 16000.0f * lcDistScale, 0.0f) / (68000.0f * lcDistScale));
-        float dropAtHit = horizonFactor * horizonFactor * 4200.0f * lcHeightScale;
-        float droppedLayerY = max(cloudLayerY - dropAtHit, Input.vWorldPosition.y + 400.0f * lcHeightScale);
-        tCloud = clamp((droppedLayerY - Input.vWorldPosition.y) / max(skyDir.y, 0.002f), 800.0f, maxCloudRayDist);
-        float3 farSkyPos = Input.vWorldPosition + skyDir * tCloud;
-        float4 qFar = mul(float4(farSkyPos, 1.0f), RI_ViewProj);
+        // Project the sky/occlusion probe from the camera along skyDir so camera elevation never drops
+        // the sky visibility test onto foreground islands, cliffs, or piers (which falsely sets
+        // skyOccluded = 1 and collapses ocean reflections to dark oceanVolume far down the screen).
+        float3 skyInfPos = RI_CameraPosition + skyDir * 100000.0f;
+        float4 qFar = mul(float4(skyInfPos, 1.0f), RI_ViewProj);
         if (qFar.w > 0.001f)
         {
             float2 farNdc = qFar.xy / qFar.w;
@@ -1466,6 +1455,40 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             liveSky *= compressedLuma / liveSkyLuma;
         }
 
+        // Intersect the reflected ray against the 3D LowCloud altitude ONLY for cloud UV parallax
+        // (never for skyOccluded). Smoothly fall back to skyUV when the camera nears or rises above
+        // the cloud layer so cloud coordinates never invert below the horizon.
+        float2 cloudUV = skyUV;
+        float lcHeightScale = max(0.35f, AC_LowCloudHeightScale);
+        float lcDistScale = max(0.45f, AC_LowCloudDistanceScale);
+        float cloudLayerY = RI_CloudBaseHeight + 2600.0f * lcHeightScale;
+        float cloudDeltaY = max(cloudLayerY - Input.vWorldPosition.y, 1200.0f * lcHeightScale);
+        float maxCloudRayDist = 84000.0f * lcDistScale;
+        float tCloud = min(cloudDeltaY / max(skyDir.y, 0.002f), maxCloudRayDist);
+        float hitCamDist = length((Input.vWorldPosition + skyDir * tCloud) - RI_CameraPosition);
+        float horizonFactor = saturate(max(hitCamDist - 16000.0f * lcDistScale, 0.0f) / (68000.0f * lcDistScale));
+        float dropAtHit = horizonFactor * horizonFactor * 4200.0f * lcHeightScale;
+        float droppedLayerY = max(cloudLayerY - dropAtHit, Input.vWorldPosition.y + 400.0f * lcHeightScale);
+        float cloudPlaneWeight = smoothstep(RI_CameraPosition.y, RI_CameraPosition.y + 800.0f * lcHeightScale, droppedLayerY);
+        if (cloudPlaneWeight > 0.001f)
+        {
+            tCloud = clamp((droppedLayerY - Input.vWorldPosition.y) / max(skyDir.y, 0.002f), 800.0f, maxCloudRayDist);
+            float3 farCloudPos = Input.vWorldPosition + skyDir * tCloud;
+            float4 qCloud = mul(float4(farCloudPos, 1.0f), RI_ViewProj);
+            if (qCloud.w > 0.001f)
+            {
+                float2 cloudNdc = qCloud.xy / qCloud.w;
+                float cloudZ = qCloud.z / qCloud.w;
+                float2 projCloudUV = cloudNdc * float2(0.5f, -0.5f) + 0.5f;
+                if (cloudZ >= 0.0f && cloudZ <= 1.0f && all(projCloudUV >= 0.0f) && all(projCloudUV <= 1.0f))
+                {
+                    float2 cloudEdgeDist = min(projCloudUV, 1.0f - projCloudUV);
+                    float cloudEdgeBlend = smoothstep(0.0f, 0.06f, min(cloudEdgeDist.x, cloudEdgeDist.y));
+                    cloudUV = lerp(skyUV, projCloudUV, cloudPlaneWeight * cloudEdgeBlend);
+                }
+            }
+        }
+
         // Sky-only 5-tap filter skips geometry taps before loading LowClouds so
         // below-horizon terrain never wastes cloud fetches or contaminates reflections.
         float2 cloudOffset = 3.5f / max(RI_ViewportSize, float2(1.0f, 1.0f));
@@ -1474,7 +1497,7 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         [unroll]
         for (int c = 0; c < 5; ++c)
         {
-            float2 tapUV = saturate(skyUV + cloudOffsets[c] * cloudOffset);
+            float2 tapUV = saturate(cloudUV + cloudOffsets[c] * cloudOffset);
             if (LoadWaterSceneDepth(tapUV) <= 0.000001f)
             {
                 float4 tapClouds = SampleValidSkyLowCloudsRaw(tapUV);

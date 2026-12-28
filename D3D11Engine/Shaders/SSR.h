@@ -131,7 +131,7 @@ SSRTraceResult SSRCore_TraceWorldRayInternal(
         float currentStepSize = nextTravelled - travelled;
         float3 currentPosition = originWS + rayDirection * nextTravelled;
         travelled = nextTravelled;
-        stepThickness = max(thickness, currentStepSize * 0.85f);
+        stepThickness = max(thickness, min(currentStepSize * 0.85f, 450.0f));
         float2 currentUV;
         float currentClipW;
         if (!SSRCore_ProjectWorldToUV(currentPosition, viewProj, currentUV, currentClipW)) return result;
@@ -203,7 +203,7 @@ SSRTraceResult SSRCore_TraceWorldRayInternal(
                 }
 
             bool refinedIsNpc = ignoreNpcOccluders && SSRCore_IsNpcMaterial(materialTexture, refinedUV);
-            float hitThreshold = max(thickness, currentStepSize * 0.35f);
+            float hitThreshold = max(thickness, currentStepSize * 0.16f);
             if (!refinedIsNpc && refinedGap < hitThreshold) {
                 float edgeFade = SSRCore_CalculateEdgeFade(refinedUV, edgeFadeWidth);
                 float distanceFade = saturate(1.0f - refinedT / maxDistance);

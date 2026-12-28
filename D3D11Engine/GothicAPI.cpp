@@ -7769,6 +7769,19 @@ void GothicAPI::ConfigureAllPointlightShadowSources() {
                 if ( hasToken( objectName ) )
                     return true;
             }
+            if ( visual->GetVisualType() == zCVisual::VT_MODEL ) {
+                auto* model = static_cast<zCModel*>(visual);
+                if ( const char* visualName = model->GetVisualName() ) {
+                    if ( hasToken( visualName ) )
+                        return true;
+                }
+                zSTRING modelName = model->GetModelName();
+                const char* modelNameStr = modelName.ToChar();
+                const bool matched = modelNameStr && hasToken( modelNameStr );
+                modelName.Delete();
+                if ( matched )
+                    return true;
+            }
         }
         return hasToken( vobInfo->Vob->GetName() );
     };
@@ -12278,8 +12291,23 @@ static void CollectLeafVobs(
                         if ( checkLampName( candidate->GetName() ) )
                             return true;
                         if ( zCVisual* visual = candidate->GetVisual() ) {
-                            if ( const char* objName = visual->GetObjectName() )
-                                return checkLampName( objName );
+                            if ( const char* objName = visual->GetObjectName() ) {
+                                if ( checkLampName( objName ) )
+                                    return true;
+                            }
+                            if ( visual->GetVisualType() == zCVisual::VT_MODEL ) {
+                                auto* model = static_cast<zCModel*>(visual);
+                                if ( const char* visualName = model->GetVisualName() ) {
+                                    if ( checkLampName( visualName ) )
+                                        return true;
+                                }
+                                zSTRING modelName = model->GetModelName();
+                                const char* modelNameStr = modelName.ToChar();
+                                const bool matched = modelNameStr && checkLampName( modelNameStr );
+                                modelName.Delete();
+                                if ( matched )
+                                    return true;
+                            }
                         }
                         return false;
                     };
