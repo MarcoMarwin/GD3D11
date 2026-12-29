@@ -1265,22 +1265,25 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     // Compute world-space pixel footprint outside dynamic branch so grazing angles pick proper mips.
     float2 oceanFootprintXZ = abs(ddx(Input.vWorldPosition.xz)) + abs(ddy(Input.vWorldPosition.xz));
     float oceanFootprintM = max(max(oceanFootprintXZ.x, oceanFootprintXZ.y) / OceanUnitsPerMetre, 0.02f);
-    // Blend FFT ocean waves in open water smoothly into our ShoreField coast surf
+    float2 legacyLakeSlope = 0.0f;
+    float legacyLakeMix = 0.0f;
+    float stormCloud = saturate((AC_CloudOvercastWeight - 0.30f) / 0.60f) * (1.0f - saturate(AC_SnowWeight));
+    float stormBoost = saturate(max(AC_LiquidRainWeight, stormCloud * 0.45f));
+    // Blend FFT ocean waves in open water smoothly into our ShoreField coast surf,
+    // and add high-frequency low-amplitude wind ripples on flat inland lakes/rivers.
     [branch] if (isOcean && OI_Ready > 0.5f)
     {
         float2 oceanWeights = OceanShoreWeights(coast.depth, coast.distance);
         if (oceanWeights.x > 0.001f || oceanWeights.y > 0.001f)
         {
             OceanSurfaceSample oceanSample = OceanEvaluate(Input.vWorldPosition.xz, oceanFootprintM, oceanWeights, OI_Drift);
-            float flatness = smoothstep(0.64278761f, 0.77714596f, abs(normalize(Input.vNormalWS).y));
+            float flatness = smoothstep(0.64278761f, 0.77714596f, waterGeometryUp);
             float oceanBlend = saturate(max(oceanWeights.x, oceanWeights.y * 0.85f)) * flatness;
             // Stronger, clearly readable wave amplitude up close, keeping natural swell visible in the distance
             // while still protecting against sub-pixel shimmer at grazing angles and coarse FSR 3 footprints.
             float distanceCalm = lerp(1.0f, 0.72f, smoothstep(8000.0f, 35000.0f, waterViewDistance));
             float grazingCalm = lerp(0.58f, 1.0f, smoothstep(0.02f, 0.22f, abs(viewDirection.y)));
             float footprintCalm = 1.0f / (1.0f + max(oceanFootprintM - 0.04f, 0.0f) * 0.65f);
-            float stormCloud = saturate((AC_CloudOvercastWeight - 0.30f) / 0.60f) * (1.0f - saturate(AC_SnowWeight));
-            float stormBoost = saturate(max(AC_LiquidRainWeight, stormCloud * 0.45f));
             float oceanSlopeGain = lerp(1.80f, 2.05f, stormBoost) * distanceCalm * grazingCalm * footprintCalm;
             float3 fftNormal = normalize(float3(
                 -oceanSample.slope.x * oceanSlopeGain + waterRainNormalDistortion.x,
@@ -1289,6 +1292,33 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             float3 fftWithSwell = normalize(fftNormal / max(fftNormal.y, 0.25f) + swell);
             wf = normalize(lerp(wf, fftWithSwell, oceanBlend));
             ws = normalize(lerp(ws, fftWithSwell, oceanBlend * 0.80f));
+        }
+    }
+    else
+    {
+        [branch] if (WM_AnimateWater > 0.5f && OI_Ready > 0.5f && steepWaterSsrFactor > 0.5f)
+        {
+            float flatness = smoothstep(0.64278761f, 0.77714596f, waterGeometryUp);
+            float lakeShoreWeight = fieldOn
+                ? (smoothstep(8.0f, 85.0f, coast.depth) * smoothstep(25.0f, 220.0f, coast.distance))
+                : smoothstep(16.0f, 110.0f, waterThickness);
+            legacyLakeMix = saturate(lakeShoreWeight * flatness * steepWaterSsrFactor);
+            if (legacyLakeMix > 0.001f)
+            {
+                const float kLakeFreqScale = 2.05f;
+                float2 lakeSlope = OceanEvaluateLakeSlope(Input.vWorldPosition.xz, oceanFootprintM, kLakeFreqScale, OI_Drift);
+                float lakeDistanceCalm = lerp(1.0f, 0.55f, smoothstep(5000.0f, 22000.0f, waterViewDistance));
+                float lakeGrazingCalm = lerp(0.55f, 1.0f, smoothstep(0.02f, 0.24f, abs(viewDirection.y)));
+                float lakeFootprintCalm = 1.0f / (1.0f + max(oceanFootprintM * kLakeFreqScale - 0.05f, 0.0f) * 0.75f);
+                float lakeSlopeGain = lerp(0.42f, 0.62f, stormBoost) * lakeDistanceCalm * lakeGrazingCalm * lakeFootprintCalm;
+                legacyLakeSlope = -lakeSlope * lakeSlopeGain;
+                float3 lakeFftNormal = normalize(float3(
+                    legacyLakeSlope.x + waterRainNormalDistortion.x * 0.14f,
+                    1.0f,
+                    legacyLakeSlope.y + waterRainNormalDistortion.y * 0.14f));
+                wf = normalize(lerp(wf, lakeFftNormal, legacyLakeMix * 0.85f));
+                ws = normalize(lerp(ws, lakeFftNormal, legacyLakeMix * 0.70f));
+            }
         }
     }
     float3 sceneClean = TX_Scene.Sample(SS_Clamp, screenUV).rgb;
@@ -2000,7 +2030,8 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     else
     {
         float legacyShallowDepth = saturate(max(sceneViewZ - surfaceViewZ, 0.0f) * 0.01f);
-        float2 legacyDistUV = saturate(screenUV + ds.xy * DIST_SMALL_AMOUNT + db.xy * DIST_SMALL_AMOUNT + actorWakeDistortion * 0.011f);
+        float2 legacyDistBase = lerp(db.xy, legacyLakeSlope * 2.2f, legacyLakeMix * 0.85f);
+        float2 legacyDistUV = saturate(screenUV + ds.xy * DIST_SMALL_AMOUNT + legacyDistBase * DIST_SMALL_AMOUNT + actorWakeDistortion * 0.011f);
         float legacyRawDepthRefracted = LoadWaterSceneDepth(legacyDistUV);
         float legacyDepthRefracted = LinearizeWaterDepth(legacyRawDepthRefracted);
         legacyDistUV = saturate(CleanRefraction(legacyDistUV, screenUV, legacyDepthRefracted));
@@ -2054,6 +2085,16 @@ PS_OUTPUT PSMain(PS_INPUT Input)
                 ds.x + waterRainNormalDistortion.x,
                 ds.z * 10.0f,
                 ds.y + waterRainNormalDistortion.y));
+        if (legacyLakeMix > 0.001f)
+        {
+            float3 lakeWavesFres = normalize(
+                float3(
+                    legacyLakeSlope.x + waterRainNormalDistortion.x * 0.14f,
+                    1.0f,
+                    legacyLakeSlope.y + waterRainNormalDistortion.y * 0.14f));
+            legacyWavesFres = normalize(lerp(legacyWavesFres, lakeWavesFres, legacyLakeMix * 0.85f));
+            legacyWavesSmall = normalize(lerp(legacyWavesSmall, lakeWavesFres, legacyLakeMix * 0.65f));
+        }
         float legacyFresnel = min(0.5f, saturate(pow(1.0f - saturate(dot(-viewDirection, legacyWavesFres)), 10.0f)));
         float3 legacyScene = TX_Scene.Sample(SS_Clamp, legacyDistUV).rgb;
         float3 legacySceneRaw = legacyScene;

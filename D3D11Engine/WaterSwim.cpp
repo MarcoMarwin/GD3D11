@@ -43,6 +43,11 @@ namespace {
         if ( !field ) {
             return;
         }
+        bool isOceanSurface = false;
+        field->SampleSurfaceHeight( testLocation->x, testLocation->z, &isOceanSurface );
+        if ( !isOceanSurface ) {
+            return;
+        }
         float shoreDistance = 0.0f;
         float fieldDepth = 0.0f;
         field->Sample( testLocation->x, testLocation->z, shoreDistance, fieldDepth );
@@ -72,7 +77,11 @@ namespace {
         if ( !state || !testLocation || !state->WaterPoly ) {
             return;
         }
-        if ( !Engine::GAPI || !Engine::GAPI->GetRendererState().RendererSettings.GetEffectiveWaterAnimation() ) {
+        if ( !Engine::GAPI ) {
+            return;
+        }
+        const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+        if ( !settings.GetEffectiveWaterAnimation() || !settings.DebugSettings.FeatureSet.UseMDI ) {
             return;
         }
         const float depth = state->WaterY - state->FloorY;

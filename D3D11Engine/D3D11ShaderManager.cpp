@@ -617,7 +617,8 @@ XRESULT D3D11ShaderManager::Init() {
     };
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_UnderwaterFinal>( "PS_PFX_UnderwaterFinal.hlsl" )
-        .with_macros( shadowMacroBuilder ) );
+        .with_macros( shadowMacroBuilder )
+        .with_category( ShaderCategory::LightsAndShadows ) );
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_UnderwaterBubbles>( "PS_PFX_UnderwaterBubbles.hlsl" )
         .with_entrypoint( "PSMain" ) );
 

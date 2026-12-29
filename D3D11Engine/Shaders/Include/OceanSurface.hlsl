@@ -87,6 +87,27 @@ float3 OceanEvaluateOffset( float2 xz, float footprintM, float2 weights, float d
     return offset * OceanUnitsPerMetre;
 }
 
+// Lightweight slope-only sampling of short FFT cascades (< 30m) at higher spatial frequency
+// for flat inland lakes and rivers without 3D swells, displacement, or foam.
+float2 OceanEvaluateLakeSlope( float2 xz, float footprintM, float freqScale, float drift )
+{
+    float2 cs;
+    sincos( drift, cs.y, cs.x );
+    float2 p = OceanRotate( xz * freqScale, float2( cs.x, -cs.y ) );
+    float4 dv = 0.0f;
+    [unroll] for ( uint c = 0; c < 4; ++c )
+    {
+        float L = OceanTile[c];
+        [branch] if ( L > 0.0f && L < OCEAN_LONG_TILE )
+        {
+            float2 uv = p / ( OceanUnitsPerMetre * L );
+            float lod = log2( max( footprintM * freqScale * OceanTexels / L, 1.0f ) );
+            dv += OceanFetchDeriv( c, uv, lod );
+        }
+    }
+    return OceanRotate( dv.xy / max( 1.0f + dv.zw, 0.25f ), cs );
+}
+
 // field: the shore field texel at xz (distance, depth, seaward xz)
 OceanSurfaceSample OceanEvaluateAtShore( float2 xz, float footprintM, float4 field, float drift )
 {

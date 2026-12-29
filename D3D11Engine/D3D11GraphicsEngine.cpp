@@ -8873,27 +8873,27 @@ void D3D11GraphicsEngine::PrepareWaterZPrepass( ID3D11RenderTargetView* waterCov
     const bool isOutdoor = Engine::GAPI->GetLoadedWorldInfo()
         && Engine::GAPI->GetLoadedWorldInfo()->BspTree
         && Engine::GAPI->GetLoadedWorldInfo()->BspTree->GetBspTreeMode() == zBSP_MODE_OUTDOOR;
-    bool hasVisibleOcean = false;
+    bool hasVisibleAnimatedWater = false;
     for ( const WaterTextureBatch& batch : m_WaterBatches ) {
-        if ( GothicAPI::IsOceanWaterTexture( batch.texture ) ) {
-            hasVisibleOcean = true;
+        if ( !IsWaterfallWaterTexture( batch.texture ) ) {
+            hasVisibleAnimatedWater = true;
             break;
         }
     }
-    if ( isOutdoor && hasVisibleOcean ) {
+    if ( isOutdoor && hasVisibleAnimatedWater ) {
         if ( !Ocean ) {
             Ocean = std::make_unique<D3D11Ocean>();
         }
         Ocean->Update( *this, rendererSettings );
     }
 
-    ConstantBufferAllocation oceanTessAlloc = {};
-    ID3D11ShaderResourceView* oceanShoreSrv = nullptr;
-    const bool oceanTessEnabled = PrepareOceanTessellation( oceanTessAlloc, oceanShoreSrv );
-
     const bool useWaterMDI = !FeatureLevel10Compatibility
         && rendererSettings.DebugSettings.FeatureSet.UseMDI
         && WaterIndirectBuffer && WaterIndirectBuffer->GetIndirectBuffer();
+
+    ConstantBufferAllocation oceanTessAlloc = {};
+    ID3D11ShaderResourceView* oceanShoreSrv = nullptr;
+    const bool oceanTessEnabled = useWaterMDI && PrepareOceanTessellation( oceanTessAlloc, oceanShoreSrv );
 
     if ( regularWaterDrawCount > 0 && useWaterMDI ) {
         bool tessBound = false;
@@ -9111,7 +9111,7 @@ void D3D11GraphicsEngine::DrawWaterSurfaces(
 
         ConstantBufferAllocation oceanTessAlloc = {};
         ID3D11ShaderResourceView* oceanShoreSrv = nullptr;
-        const bool oceanTessEnabled = PrepareOceanTessellation( oceanTessAlloc, oceanShoreSrv );
+        const bool oceanTessEnabled = useWaterMDI && PrepareOceanTessellation( oceanTessAlloc, oceanShoreSrv );
         const float cameraUnderwater = Engine::GAPI->IsUnderWater() ? 1.0f : 0.0f;
 
         if ( useWaterMDI ) {
