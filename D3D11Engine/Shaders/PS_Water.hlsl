@@ -1305,19 +1305,20 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             legacyLakeMix = saturate(lakeShoreWeight * flatness * steepWaterSsrFactor);
             if (legacyLakeMix > 0.001f)
             {
-                const float kLakeFreqScale = 2.05f;
-                float2 lakeSlope = OceanEvaluateLakeSlope(Input.vWorldPosition.xz, oceanFootprintM, kLakeFreqScale, OI_Drift);
+                const float kLakeFreqScale = 1.80f;
+                const float lakeFootprintM = max(oceanFootprintM * 1.35f, 0.065f);
+                float2 lakeSlope = OceanEvaluateLakeSlope(Input.vWorldPosition.xz, lakeFootprintM, kLakeFreqScale, OI_Drift);
                 float lakeDistanceCalm = lerp(1.0f, 0.55f, smoothstep(5000.0f, 22000.0f, waterViewDistance));
                 float lakeGrazingCalm = lerp(0.55f, 1.0f, smoothstep(0.02f, 0.24f, abs(viewDirection.y)));
-                float lakeFootprintCalm = 1.0f / (1.0f + max(oceanFootprintM * kLakeFreqScale - 0.05f, 0.0f) * 0.75f);
-                float lakeSlopeGain = lerp(0.42f, 0.62f, stormBoost) * lakeDistanceCalm * lakeGrazingCalm * lakeFootprintCalm;
+                float lakeFootprintCalm = 1.0f / (1.0f + max(lakeFootprintM * kLakeFreqScale - 0.05f, 0.0f) * 0.75f);
+                float lakeSlopeGain = lerp(0.32f, 0.50f, stormBoost) * lakeDistanceCalm * lakeGrazingCalm * lakeFootprintCalm;
                 legacyLakeSlope = -lakeSlope * lakeSlopeGain;
                 float3 lakeFftNormal = normalize(float3(
                     legacyLakeSlope.x + waterRainNormalDistortion.x * 0.14f,
                     1.0f,
                     legacyLakeSlope.y + waterRainNormalDistortion.y * 0.14f));
-                wf = normalize(lerp(wf, lakeFftNormal, legacyLakeMix * 0.85f));
-                ws = normalize(lerp(ws, lakeFftNormal, legacyLakeMix * 0.70f));
+                wf = normalize(lerp(wf, lakeFftNormal, legacyLakeMix * 0.90f));
+                ws = normalize(lerp(ws, lakeFftNormal, legacyLakeMix * 0.85f));
             }
         }
     }
@@ -2030,8 +2031,9 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     else
     {
         float legacyShallowDepth = saturate(max(sceneViewZ - surfaceViewZ, 0.0f) * 0.01f);
-        float2 legacyDistBase = lerp(db.xy, legacyLakeSlope * 2.2f, legacyLakeMix * 0.85f);
-        float2 legacyDistUV = saturate(screenUV + ds.xy * DIST_SMALL_AMOUNT + legacyDistBase * DIST_SMALL_AMOUNT + actorWakeDistortion * 0.011f);
+        float2 legacySmallNoise = ds.xy * lerp(1.0f, 0.45f, legacyLakeMix);
+        float2 legacyDistBase = lerp(db.xy, legacyLakeSlope * 2.0f, legacyLakeMix * 0.88f);
+        float2 legacyDistUV = saturate(screenUV + legacySmallNoise * DIST_SMALL_AMOUNT + legacyDistBase * DIST_SMALL_AMOUNT + actorWakeDistortion * 0.011f);
         float legacyRawDepthRefracted = LoadWaterSceneDepth(legacyDistUV);
         float legacyDepthRefracted = LinearizeWaterDepth(legacyRawDepthRefracted);
         legacyDistUV = saturate(CleanRefraction(legacyDistUV, screenUV, legacyDepthRefracted));
@@ -2092,8 +2094,8 @@ PS_OUTPUT PSMain(PS_INPUT Input)
                     legacyLakeSlope.x + waterRainNormalDistortion.x * 0.14f,
                     1.0f,
                     legacyLakeSlope.y + waterRainNormalDistortion.y * 0.14f));
-            legacyWavesFres = normalize(lerp(legacyWavesFres, lakeWavesFres, legacyLakeMix * 0.85f));
-            legacyWavesSmall = normalize(lerp(legacyWavesSmall, lakeWavesFres, legacyLakeMix * 0.65f));
+            legacyWavesFres = normalize(lerp(legacyWavesFres, lakeWavesFres, legacyLakeMix * 0.90f));
+            legacyWavesSmall = normalize(lerp(legacyWavesSmall, lakeWavesFres, legacyLakeMix * 0.82f));
         }
         float legacyFresnel = min(0.5f, saturate(pow(1.0f - saturate(dot(-viewDirection, legacyWavesFres)), 10.0f)));
         float3 legacyScene = TX_Scene.Sample(SS_Clamp, legacyDistUV).rgb;
