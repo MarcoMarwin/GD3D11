@@ -103,6 +103,7 @@ constexpr float ACTOR_SNOW_MELT_OUTDOOR_SECONDS = 60.0f;
 auto CompareGhostDistance = []( const TransparencyVobInfo& a, const TransparencyVobInfo& b ) -> bool { return a.distance < b.distance; };
 
 extern float vobAnimation_WindStrength;
+extern bool FeatureLevel10Compatibility;
 
 namespace {
 
@@ -10802,21 +10803,193 @@ void GothicAPI::AddThunderPolyStrip( zCPolyStrip* polyStrip ) {
     FrameThunderPolyStrips.emplace_back(polyStrip);
 }
 
-/** Returns wether the camera is underwater or not */
-bool GothicAPI::IsUnderWater() {
-    float waterY = 0.0f;
-    return GetWaterSurfaceHeightAtCamera( waterY );
+bool GothicAPI::IsOceanWaterTexture( const zCTexture* texture ) {
+    if ( !texture ) {
+        return false;
+    }
+
+    std::string name = texture->GetNameWithoutExt();
+    const size_t slash = name.find_last_of( "\\/" );
+    if ( slash != std::string::npos ) {
+        name.erase( 0, slash + 1 );
+    }
+    for ( char& c : name ) {
+        if ( c >= 'a' && c <= 'z' ) {
+            c = static_cast<char>( c - 'a' + 'A' );
+        }
+    }
+    return name.rfind( "NW_WATER_LAKE", 0 ) == 0;
 }
 
-/** Returns true if the camera is underwater and writes the water surface Y above it. */
-bool GothicAPI::GetWaterSurfaceHeightAtCamera( float& outWaterY ) {
+float GothicAPI::ComputeOceanStormBoost( GSky* sky ) {
+    if ( !sky ) {
+        return 0.0f;
+    }
+    const auto& acb = sky->GetAtmosphereCB();
+    const float liquidRain = std::clamp( acb.AC_Pad12, 0.0f, 1.0f );
+    const float snow = std::clamp( acb.AC_Pad13, 0.0f, 1.0f );
+    const float cloud = std::clamp( (acb.AC_Pad5.x - 0.30f) / 0.60f, 0.0f, 1.0f );
+    const float stormCloud = cloud * (1.0f - snow);
+    return std::clamp( std::max( liquidRain, stormCloud * 0.45f ), 0.0f, 1.0f );
+}
+
+GothicAPI::CameraViewMode GothicAPI::GetCameraViewMode( XMFLOAT3* outPlayerPos ) {
+    zCVob* player = GetPlayerVob();
+    if ( !player || zCCamera::IsFreeLookActive() ) {
+        return CameraViewMode::Freecam;
+    }
+
+    const XMVECTOR camPosXM = GetCameraPositionXM();
+    const XMVECTOR playerPosXM = player->GetPositionWorldXM();
+    const XMVECTOR deltaToPlayer = XMVectorSubtract( camPosXM, playerPosXM );
+    const float distToPlayerSq = XMVectorGetX( XMVector3LengthSq( deltaToPlayer ) );
+
+    // 25 meters (2500 units): maximum 3rd-person zoom is ~12-15m, anything beyond is detached / cutscene camera.
+    constexpr float kDetachedDistanceSq = 2500.0f * 2500.0f;
+    if ( distToPlayerSq > kDetachedDistanceSq ) {
+        return CameraViewMode::Freecam;
+    }
+
+    if ( outPlayerPos ) {
+        XMStoreFloat3( outPlayerPos, playerPosXM );
+    }
+
+    // In first person, the camera sits near the head/eyes (~160cm above feet) with < 65cm XZ offset.
+    const XMVECTOR headPosXM = XMVectorAdd( playerPosXM, XMVectorSet( 0.0f, 160.0f, 0.0f, 0.0f ) );
+    const float distToHeadSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( camPosXM, headPosXM ) ) );
+    const float dx = XMVectorGetX( deltaToPlayer );
+    const float dy = XMVectorGetY( deltaToPlayer );
+    const float dz = XMVectorGetZ( deltaToPlayer );
+    const float distXZSq = dx * dx + dz * dz;
+
+    if ( distToHeadSq < 90.0f * 90.0f || (distXZSq < 65.0f * 65.0f && dy >= 40.0f && dy <= 240.0f) ) {
+        return CameraViewMode::FirstPerson;
+    }
+
+    return CameraViewMode::ThirdPerson;
+}
+
+static bool TryFindWaterSurfaceAboveCamera(
+    const std::map<int, std::map<int, WorldMeshSectionInfo>>& worldSections,
+    const XMFLOAT3& camPos,
+    float& outMinHitY ) {
+    const INT2 sec = WorldConverter::GetSectionOfPos( camPos );
+    const auto itX = worldSections.find( sec.x );
+    if ( itX == worldSections.end() ) {
+        return false;
+    }
+    const auto itY = itX->second.find( sec.y );
+    if ( itY == itX->second.end() ) {
+        return false;
+    }
+
+    const XMFLOAT3 rayOrigin( camPos.x, camPos.y + 50000.0f, camPos.z );
+    const XMFLOAT3 rayDir( 0.0f, -1.0f, 0.0f );
+    bool foundSurface = false;
+    float minHitY = FLT_MAX;
+
+    auto testRange = [&]( const WorldMeshInfo* mesh, size_t indexOffset, size_t indexCount ) {
+        const size_t vertexCount = mesh->Vertices.size();
+        const size_t endIndex = std::min( indexOffset + indexCount, mesh->Indices.size() );
+        constexpr float kFlatWaterNormalY = 0.77f;
+        for ( size_t i = indexOffset; i + 2 < endIndex; i += 3 ) {
+            const VERTEX_INDEX i0 = mesh->Indices[i];
+            const VERTEX_INDEX i1 = mesh->Indices[i + 1];
+            const VERTEX_INDEX i2 = mesh->Indices[i + 2];
+            if ( i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount ) {
+                continue;
+            }
+            const XMFLOAT3& a = *mesh->Vertices[i0].Position.toXMFLOAT3();
+            const XMFLOAT3& b = *mesh->Vertices[i1].Position.toXMFLOAT3();
+            const XMFLOAT3& c = *mesh->Vertices[i2].Position.toXMFLOAT3();
+            const XMVECTOR n = XMVector3Cross(
+                XMVectorSubtract( XMLoadFloat3( &b ), XMLoadFloat3( &a ) ),
+                XMVectorSubtract( XMLoadFloat3( &c ), XMLoadFloat3( &a ) ) );
+            const float len = XMVectorGetX( XMVector3Length( n ) );
+            if ( len <= 0.0f || std::abs( XMVectorGetY( n ) ) < kFlatWaterNormalY * len ) {
+                continue;
+            }
+            float u = 0.0f, v = 0.0f, t = 0.0f;
+            if ( Toolbox::IntersectTri( a, b, c, rayOrigin, rayDir, u, v, t ) ) {
+                const float hitY = rayOrigin.y - t;
+                if ( hitY > camPos.y && hitY < minHitY ) {
+                    minHitY = hitY;
+                    foundSurface = true;
+                }
+            }
+        }
+    };
+
+    for ( const auto& meshPair : itY->second.WorldMeshes ) {
+        if ( !meshPair.first.Info
+            || (meshPair.first.Info->MaterialType != MaterialInfo::MT_Water
+                && meshPair.first.Info->MaterialType != MaterialInfo::MT_Ocean) ) {
+            continue;
+        }
+        const WorldMeshInfo* mesh = meshPair.second;
+        if ( !mesh || mesh->Vertices.empty() || mesh->Indices.size() < 3 ) {
+            continue;
+        }
+        if ( mesh->HasBoundingBox ) {
+            const auto& bMin = mesh->BoundingBox.Min;
+            const auto& bMax = mesh->BoundingBox.Max;
+            if ( camPos.x < bMin.x || camPos.x > bMax.x
+                || camPos.z < bMin.z || camPos.z > bMax.z
+                || camPos.y >= bMax.y ) {
+                continue;
+            }
+        }
+        if ( !mesh->Clusters.empty() ) {
+            for ( const MeshCluster& cluster : mesh->Clusters ) {
+                const auto& cMin = cluster.Bounds.Min;
+                const auto& cMax = cluster.Bounds.Max;
+                if ( camPos.x < cMin.x || camPos.x > cMax.x
+                    || camPos.z < cMin.z || camPos.z > cMax.z
+                    || camPos.y >= cMax.y ) {
+                    continue;
+                }
+                testRange( mesh, cluster.IndexOffset, cluster.IndexCount );
+            }
+        } else {
+            testRange( mesh, 0, mesh->Indices.size() );
+        }
+    }
+    if ( foundSurface ) {
+        outMinHitY = minHitY;
+    }
+    return foundSurface;
+}
+
+GothicAPI::WaterSurfaceQuery GothicAPI::QueryWaterSurfaceAtCamera() {
+    WaterSurfaceQuery result;
+    const XMFLOAT3 camPos = GetCameraPosition();
+    const bool isFreecam = (GetCameraViewMode() == CameraViewMode::Freecam);
+
+    bool gothicUnderwater = false;
+    if ( oCGame* ogame = oCGame::GetGame() ) {
+        if ( zCWorld* world = ogame->_zCSession_world ) {
+            if ( zCSkyController_Outdoor* skyController = world->GetSkyControllerOutdoor() ) {
+                gothicUnderwater = (skyController->GetUnderwaterFX() != 0);
+            }
+        }
+    }
+
     const OceanFFT::Surface& sea = OceanFFT::GetSurface();
     if ( const ShoreField* field = GetShoreField() ) {
-        const XMFLOAT3 camPos = GetCameraPosition();
-        const float baseWaterY = field->SampleSurfaceHeight( camPos.x, camPos.z );
+        bool isOceanSurface = false;
+        const float baseWaterY = field->SampleSurfaceHeight( camPos.x, camPos.z, &isOceanSurface );
         if ( baseWaterY > -1.0e8f ) {
+            const bool isOutdoor = LoadedWorldInfo
+                && LoadedWorldInfo->BspTree
+                && LoadedWorldInfo->BspTree->GetBspTreeMode() == zBSP_MODE_OUTDOOR;
+            const bool oceanSurfaceActive = isOceanSurface && isOutdoor;
+            const bool oceanTessPossible = oceanSurfaceActive
+                && !FeatureLevel10Compatibility
+                && RendererState.RendererSettings.DebugSettings.FeatureSet.UseMDI;
+
+            bool hasWaves = false;
             float waveHeight = 0.0f;
-            if ( sea.Active() && GetRendererState().RendererSettings.GetEffectiveWaterAnimation() ) {
+            if ( oceanTessPossible && sea.Active() && GetRendererState().RendererSettings.GetEffectiveWaterAnimation() ) {
                 float shoreDistance = 30000.0f;
                 float fieldDepth = 5000.0f;
                 field->Sample( camPos.x, camPos.z, shoreDistance, fieldDepth );
@@ -10824,90 +10997,74 @@ bool GothicAPI::GetWaterSurfaceHeightAtCamera( float& outWaterY ) {
                     float longWeight = 0.0f;
                     float detailWeight = 0.0f;
                     OceanFFT::WaveWeightsForShore( fieldDepth, shoreDistance, longWeight, detailWeight );
-                    float stormBoost = 0.0f;
-                    if ( SkyRenderer ) {
-                        const auto& acb = SkyRenderer->GetAtmosphereCB();
-                        const float liquidRain = std::clamp( acb.AC_Pad12, 0.0f, 1.0f );
-                        const float snow = std::clamp( acb.AC_Pad13, 0.0f, 1.0f );
-                        const float cloud = std::clamp( (acb.AC_Pad5.x - 0.30f) / 0.60f, 0.0f, 1.0f );
-                        const float stormCloud = cloud * (1.0f - snow);
-                        stormBoost = std::clamp( std::max( liquidRain, stormCloud * 0.45f ), 0.0f, 1.0f );
-                    }
-                    const float waveScale = 1.0f + 0.12f * stormBoost;
-                    float rawWave = sea.HeightAt( camPos.x, camPos.z, longWeight, detailWeight ) * waveScale;
-                    constexpr float crestRef = 60.0f;
-                    if ( rawWave > 0.0f ) {
-                        const float t = std::clamp( rawWave / crestRef, 0.0f, 1.0f );
-                        rawWave = std::pow( t, 1.45f ) * crestRef + std::max( rawWave - crestRef, 0.0f );
-                    } else {
-                        rawWave *= 0.25f;
-                    }
-                    waveHeight = rawWave + field->SwellAt( camPos.x, camPos.z, GetTimeSeconds() );
-                }
-            }
-            outWaterY = baseWaterY + waveHeight;
-            return camPos.y < outWaterY;
-        }
-    }
-
-    if ( oCGame* ogame = oCGame::GetGame() ) {
-        if ( zCWorld* world = ogame->_zCSession_world ) {
-            if ( zCSkyController_Outdoor* skyController = world->GetSkyControllerOutdoor() ) {
-                if ( skyController->GetUnderwaterFX() != 0 ) {
-                    const XMFLOAT3 camPos = GetCameraPosition();
-                    // Verify there is actually a water surface above camPos.y so a stuck
-                    // GetUnderwaterFX() never keeps underwater rendering active on dry land.
-                    if ( !IsWorldRenderCacheReady() ) {
-                        outWaterY = camPos.y + 400.0f;
-                        return true;
-                    }
-                    const INT2 sec = WorldConverter::GetSectionOfPos( camPos );
-                    auto itX = WorldSections.find( sec.x );
-                    if ( itX != WorldSections.end() ) {
-                        auto itY = itX->second.find( sec.y );
-                        if ( itY != itX->second.end() ) {
-                            const XMFLOAT3 rayOrigin( camPos.x, camPos.y + 50000.0f, camPos.z );
-                            const XMFLOAT3 rayDir( 0.0f, -1.0f, 0.0f );
-                            bool foundSurface = false;
-                            float minHitY = FLT_MAX;
-                            for ( const auto& meshPair : itY->second.WorldMeshes ) {
-                                if ( !meshPair.first.Info
-                                    || ( meshPair.first.Info->MaterialType != MaterialInfo::MT_Water
-                                        && meshPair.first.Info->MaterialType != MaterialInfo::MT_Ocean ) ) {
-                                    continue;
-                                }
-                                const WorldMeshInfo* mesh = meshPair.second;
-                                if ( !mesh ) {
-                                    continue;
-                                }
-                                for ( size_t i = 0; i + 2 < mesh->Indices.size(); i += 3 ) {
-                                    float u = 0.0f, v = 0.0f, t = 0.0f;
-                                    if ( Toolbox::IntersectTri(
-                                        *mesh->Vertices[mesh->Indices[i]].Position.toXMFLOAT3(),
-                                        *mesh->Vertices[mesh->Indices[i + 1]].Position.toXMFLOAT3(),
-                                        *mesh->Vertices[mesh->Indices[i + 2]].Position.toXMFLOAT3(),
-                                        rayOrigin, rayDir, u, v, t ) ) {
-                                        const float hitY = rayOrigin.y - t;
-                                        if ( hitY > camPos.y && hitY < minHitY ) {
-                                            minHitY = hitY;
-                                            foundSurface = true;
-                                        }
-                                    }
-                                }
-                            }
-                            if ( foundSurface ) {
-                                outWaterY = minHitY;
-                                return true;
-                            }
+                    const float swellY = field->SwellAt( camPos.x, camPos.z, GetTimeSeconds() );
+                    if ( longWeight > 0.001f || detailWeight > 0.001f || std::abs( swellY ) > 0.001f ) {
+                        hasWaves = true;
+                        const float waveScale = 1.0f + 0.12f * ComputeOceanStormBoost( SkyRenderer.get() );
+                        float rawWave = sea.HeightAt( camPos.x, camPos.z, longWeight, detailWeight ) * waveScale;
+                        constexpr float crestRef = 60.0f;
+                        if ( rawWave > 0.0f ) {
+                            const float t = std::clamp( rawWave / crestRef, 0.0f, 1.0f );
+                            rawWave = std::pow( t, 1.45f ) * crestRef + std::max( rawWave - crestRef, 0.0f );
+                        } else {
+                            rawWave *= 0.25f;
                         }
+                        waveHeight = rawWave + swellY;
                     }
-                    return false;
                 }
             }
+
+            const float waterSurfaceY = baseWaterY + waveHeight;
+            constexpr float kLegacyWaterlineBandMargin = 35.0f;
+            constexpr float kOceanWaterlineBandBelow = 80.0f;
+            constexpr float kOceanWaterlineBandAbove = 120.0f;
+            const float bandMinY = hasWaves
+                ? (std::min( baseWaterY, waterSurfaceY ) - kOceanWaterlineBandBelow)
+                : (waterSurfaceY - kLegacyWaterlineBandMargin);
+            const float bandMaxY = hasWaves
+                ? (std::max( baseWaterY, waterSurfaceY ) + kOceanWaterlineBandAbove)
+                : (waterSurfaceY + kLegacyWaterlineBandMargin);
+            const bool inSurfaceBand = (camPos.y >= bandMinY && camPos.y <= bandMaxY);
+
+            result.IsOceanSurface = oceanSurfaceActive;
+            result.HasOceanWaves = hasWaves;
+            result.InSurfaceBand = inSurfaceBand;
+            result.BaseWaterY = baseWaterY;
+            result.WaterSurfaceY = waterSurfaceY;
+            // Hybrid rule: Freecam always uses full geometric depth; 1st/3rd person use geometric
+            // detection inside the surface band (eliminating exit stickiness and crest gaps) and
+            // defer to Gothic's GetUnderwaterFX() below it so dry tunnels under water stay dry.
+            result.IsUnderWater = (isFreecam || inSurfaceBand)
+                ? (camPos.y < waterSurfaceY)
+                : (gothicUnderwater && camPos.y < waterSurfaceY);
+            return result;
         }
     }
 
-    return false;
+    if ( gothicUnderwater || isFreecam ) {
+        // Verify there is actually a water surface above camPos.y so a stuck GetUnderwaterFX()
+        // never keeps underwater rendering active on dry land, and Freecam works outside ShoreField.
+        if ( !IsWorldRenderCacheReady() ) {
+            if ( gothicUnderwater ) {
+                result.IsUnderWater = true;
+                result.WaterSurfaceY = camPos.y + 400.0f;
+            }
+            return result;
+        }
+
+        float minHitY = 0.0f;
+        if ( TryFindWaterSurfaceAboveCamera( WorldSections, camPos, minHitY ) ) {
+            result.IsUnderWater = true;
+            result.WaterSurfaceY = minHitY;
+        }
+    }
+
+    return result;
+}
+
+/** Returns wether the camera is underwater or not */
+bool GothicAPI::IsUnderWater() {
+    return QueryWaterSurfaceAtCamera().IsUnderWater;
 }
 
 /** Returns if the given vob is registered in the world */

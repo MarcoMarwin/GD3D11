@@ -353,7 +353,7 @@ public:
     ID3D11BlendState* GetDecalReactiveBlendState( int alphaFunc );
 
     /** Draws underwater effects */
-    void DrawUnderwaterEffects();
+    void DrawUnderwaterEffects( const GothicAPI::WaterSurfaceQuery* precomputedQuery = nullptr );
     void DrawUnderwaterBubbles();
 
     /** Binds the right shader for the given texture */

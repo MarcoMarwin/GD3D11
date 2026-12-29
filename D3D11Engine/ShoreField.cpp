@@ -6,6 +6,7 @@
 #include "GothicAPI.h"
 #include "WorldObjects.h"
 #include "zCMaterial.h"
+#include "zCTexture.h"
 #include <DirectXPackedVector.h>
 #include <climits>
 #include <chrono>
@@ -30,7 +31,11 @@ namespace {
     constexpr float kMinIslandSpan = 3500.0f;      // world units (35m); smaller isolated land clusters in water are obstacles, not shores
     constexpr float kMinIslandArea = 8000000.0f;   // world units² (800m²); smaller isolated footprints don't generate their own circular surf
 
-    enum class ETriangleKind { Skip, Water, Ground };
+    enum class ETriangleKind { Skip, Water, OceanWater, Ground };
+
+    bool IsWaterKind( ETriangleKind kind ) {
+        return kind == ETriangleKind::Water || kind == ETriangleKind::OceanWater;
+    }
 
     struct Grid {
         int Width = 0;
@@ -44,7 +49,11 @@ namespace {
 
     ETriangleKind ClassifyMesh( const MeshKey& key ) {
         if ( !key.Info ) return ETriangleKind::Skip;
-        if ( key.Info->MaterialType == MaterialInfo::MT_Water || key.Info->MaterialType == MaterialInfo::MT_Ocean ) return ETriangleKind::Water;
+        if ( key.Info->MaterialType == MaterialInfo::MT_Ocean ) return ETriangleKind::OceanWater;
+        if ( key.Info->MaterialType == MaterialInfo::MT_Water ) {
+            zCTexture* tex = key.Texture ? key.Texture : (key.Material ? key.Material->GetTextureSingle() : nullptr);
+            return GothicAPI::IsOceanWaterTexture( tex ) ? ETriangleKind::OceanWater : ETriangleKind::Water;
+        }
         switch ( key.Info->MaterialType ) {
         case MaterialInfo::MT_Portal:
         case MaterialInfo::MT_WaterfallFoam:
@@ -80,7 +89,7 @@ namespace {
                         const XMFLOAT3& a = position( i0 );
                         const XMFLOAT3& b = position( i1 );
                         const XMFLOAT3& c = position( i2 );
-                        if ( kind == ETriangleKind::Water ) {
+                        if ( IsWaterKind( kind ) ) {
                             const XMVECTOR n = XMVector3Cross( XMVectorSubtract( XMLoadFloat3( &b ), XMLoadFloat3( &a ) ),
                                                                XMVectorSubtract( XMLoadFloat3( &c ), XMLoadFloat3( &a ) ) );
                             const float len = XMVectorGetX( XMVector3Length( n ) );
@@ -245,8 +254,8 @@ std::unique_ptr<ShoreField> ShoreField::Bake( const std::map<int, std::map<int, 
     XMFLOAT2 waterMin( FLT_MAX, FLT_MAX ), waterMax( -FLT_MAX, -FLT_MAX );
     XMFLOAT2 groundMin( FLT_MAX, FLT_MAX ), groundMax( -FLT_MAX, -FLT_MAX );
     ForEachTriangle( sections, [&]( ETriangleKind kind, const XMFLOAT3& a, const XMFLOAT3& b, const XMFLOAT3& c ) {
-        XMFLOAT2& lo = kind == ETriangleKind::Water ? waterMin : groundMin;
-        XMFLOAT2& hi = kind == ETriangleKind::Water ? waterMax : groundMax;
+        XMFLOAT2& lo = IsWaterKind( kind ) ? waterMin : groundMin;
+        XMFLOAT2& hi = IsWaterKind( kind ) ? waterMax : groundMax;
         for ( const XMFLOAT3* p : { &a, &b, &c } ) {
             lo.x = std::min( lo.x, p->x ); lo.y = std::min( lo.y, p->z );
             hi.x = std::max( hi.x, p->x ); hi.y = std::max( hi.y, p->z );
@@ -282,9 +291,18 @@ std::unique_ptr<ShoreField> ShoreField::Bake( const std::map<int, std::map<int, 
         std::vector<float> water( g.Count(), kNone );
         std::vector<float> top( g.Count(), kNone );
         std::vector<float> floor( g.Count(), kNone );
+        std::vector<uint8_t> oceanSurface( g.Count(), 0 );
         ForEachTriangle( sections, [&]( ETriangleKind kind, const XMFLOAT3& a, const XMFLOAT3& b, const XMFLOAT3& c ) {
-            if ( kind != ETriangleKind::Water ) return;
-            RasterizeTopDown( g, a, b, c, [&]( size_t i, float y ) { water[i] = std::max( water[i], y ); } );
+            if ( !IsWaterKind( kind ) ) return;
+            const uint8_t isOcean = (kind == ETriangleKind::OceanWater) ? 1u : 0u;
+            RasterizeTopDown( g, a, b, c, [&]( size_t i, float y ) {
+                if ( y > water[i] ) {
+                    water[i] = y;
+                    oceanSurface[i] = isOcean;
+                } else if ( isOcean != 0 && y == water[i] ) {
+                    oceanSurface[i] = 1;
+                }
+            } );
         } );
         surfaceHeights.resize( g.Count(), -1.0e9f );
         for ( size_t i = 0; i < g.Count(); ++i ) {
@@ -480,6 +498,7 @@ std::unique_ptr<ShoreField> ShoreField::Bake( const std::map<int, std::map<int, 
     field->MinZ = g.MinZ;
     field->Cell = g.Cell;
     field->SurfaceHeights = std::move( surfaceHeights );
+    field->IsOceanSurface = std::move( oceanSurface );
     field->Distance.resize( g.Count() );
     field->Depth.resize( g.Count() );
     field->SeawardX.resize( g.Count() );
@@ -560,7 +579,10 @@ float ShoreField::SwellAt( float x, float z, float timeSeconds ) const {
     return ( waveRise - 0.35f ) * 16.0f * shallowMask * distMask * coherence;
 }
 
-float ShoreField::SampleSurfaceHeight( float x, float z ) const {
+float ShoreField::SampleSurfaceHeight( float x, float z, bool* outIsOcean ) const {
+    if ( outIsOcean ) {
+        *outIsOcean = false;
+    }
     if ( SurfaceHeights.empty() || Width <= 0 || Height <= 0 ) {
         return -1.0e9f;
     }
@@ -569,5 +591,10 @@ float ShoreField::SampleSurfaceHeight( float x, float z ) const {
     if ( ix < 0 || iz < 0 || ix >= Width || iz >= Height ) {
         return -1.0e9f;
     }
-    return SurfaceHeights[static_cast<size_t>( iz ) * Width + ix];
+    const size_t idx = static_cast<size_t>( iz ) * Width + ix;
+    const float y = SurfaceHeights[idx];
+    if ( outIsOcean && y > -1.0e8f && idx < IsOceanSurface.size() ) {
+        *outIsOcean = ( IsOceanSurface[idx] != 0 );
+    }
+    return y;
 }

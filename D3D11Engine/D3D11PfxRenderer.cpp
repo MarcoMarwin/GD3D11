@@ -133,43 +133,19 @@ XRESULT D3D11PfxRenderer::RenderMotionBlur(
 
     XMVECTOR currentCamPosXM = Engine::GAPI->GetCameraPositionXM();
     XMFLOAT3 currentCamPos = Engine::GAPI->GetCameraPosition();
-    XMMATRIX invView = XMMatrixInverse( nullptr, currentView );
-    XMVECTOR currentCamForwardXM = XMVector3Normalize( invView.r[2] );
+    // GetViewMatrixXM() is transposed (column-major): camera forward is column 2 of viewInv -> row 2 of transpose(viewInv).
+    const XMMATRIX invViewT = XMMatrixTranspose( XMMatrixInverse( nullptr, currentView ) );
+    XMVECTOR currentCamForwardXM = XMVector3Normalize( XMVectorSetW( invViewT.r[2], 0.0f ) );
     XMFLOAT3 currentCamForward;
     XMStoreFloat3( &currentCamForward, currentCamForwardXM );
 
     // Automatic Camera Mode and Hero Detection:
-    zCVob* player = Engine::GAPI->GetPlayerVob();
-    bool isFreecam = zCCamera::IsFreeLookActive();
-    if ( player && !isFreecam ) {
-        XMVECTOR playerPos = player->GetPositionWorldXM();
-        float distToPlayerSq = XMVectorGetX( XMVector3LengthSq( currentCamPosXM - playerPos ) );
-
+    XMFLOAT3 playerPos = {};
+    const GothicAPI::CameraViewMode cameraViewMode = Engine::GAPI->GetCameraViewMode( &playerPos );
+    cb.MB_CameraMode = static_cast<float>( static_cast<uint8_t>( cameraViewMode ) );
+    if ( cameraViewMode != GothicAPI::CameraViewMode::Freecam ) {
         // Target chest height for hero proximity test:
-        XMStoreFloat3( &cb.MB_HeroPosition, XMVectorAdd( playerPos, XMVectorSet( 0.0f, 90.0f, 0.0f, 0.0f ) ) );
-
-        // First-person / close aim detection:
-        // In first person, the camera is placed at the player's head/eyes (~160cm above the feet).
-        // The horizontal offset to the player's root is < 65cm, while 3D distance to the head is < 90cm.
-        // In 3rd person, the camera is positioned behind the player (horizontal offset >= 150cm).
-        XMVECTOR headPos = XMVectorAdd( playerPos, XMVectorSet( 0.0f, 160.0f, 0.0f, 0.0f ) );
-        float distToHeadSq = XMVectorGetX( XMVector3LengthSq( currentCamPosXM - headPos ) );
-        XMVECTOR diffXZ = XMVectorSetY( currentCamPosXM - playerPos, 0.0f );
-        float distXZSq = XMVectorGetX( XMVector3LengthSq( diffXZ ) );
-        float deltaY = currentCamPos.y - XMVectorGetY( playerPos );
-
-        bool isFirstPerson = ( distToHeadSq < 90.0f * 90.0f ) ||
-                             ( distXZSq < 65.0f * 65.0f && deltaY >= 40.0f && deltaY <= 240.0f );
-
-        if ( distToPlayerSq > 2500.0f * 2500.0f ) {
-            cb.MB_CameraMode = 2.0f; // Detached / distant cutscene camera (full 0% blur)
-        } else if ( isFirstPerson ) {
-            cb.MB_CameraMode = 1.0f; // 1st-person / close aim view (0% rotation blur, velocity blur only)
-        } else {
-            cb.MB_CameraMode = 0.0f; // 3rd-person (hero protected from blurring)
-        }
-    } else {
-        cb.MB_CameraMode = 2.0f; // Freecam (MARVIN F6 or no player)
+        cb.MB_HeroPosition = XMFLOAT3( playerPos.x, playerPos.y + 90.0f, playerPos.z );
     }
 
     // Camera mode change detection (e.g. switching between 1st person and 3rd person):

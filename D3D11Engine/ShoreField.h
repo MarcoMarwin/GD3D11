@@ -30,8 +30,8 @@ public:
     /** CPU twin of ComputeOceanShoreSwellHeight in OceanTess.hlsl. */
     float SwellAt( float x, float z, float timeSeconds ) const;
 
-    /** Returns baked flat water surface Y at (x, z), or -1e9f if none. */
-    float SampleSurfaceHeight( float x, float z ) const;
+    /** Returns baked flat water surface Y at (x, z), or -1e9f if none. Optionally reports whether that surface is ocean water. */
+    float SampleSurfaceHeight( float x, float z, bool* outIsOcean = nullptr ) const;
 
 private:
     std::unique_ptr<D3D11Texture> Texture;
@@ -42,6 +42,7 @@ private:
     std::vector<uint16_t> SeawardX;
     std::vector<uint16_t> SeawardZ;
     std::vector<float> SurfaceHeights;
+    std::vector<uint8_t> IsOceanSurface;
     int Width = 0;
     int Height = 0;
     float MinX = 0.0f;

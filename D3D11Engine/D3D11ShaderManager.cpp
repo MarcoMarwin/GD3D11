@@ -590,7 +590,34 @@ XRESULT D3D11ShaderManager::Init() {
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_LowCloudComposite>( "PS_PFX_LowCloudComposite.hlsl" )
         .with_category( ShaderCategory::SkyEffects ) );
 
-    Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_UnderwaterFinal>( "PS_PFX_UnderwaterFinal.hlsl" )  );
+    // Shadow macro builder shared by all shader variants that sample CSM data
+    ShaderInfo::MacroBuilder shadowMacroBuilder = [](std::vector<D3D_SHADER_MACRO>& list) {
+        const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
+
+        const bool useSimpleShadowFallback =
+            FeatureLevel10Compatibility || s.DebugSettings.FeatureSet.UseShadowAtlas;
+        // Shadow Quality and the Advanced CSM controls are runtime-controlled
+        // through the shadow constant buffer. Keep one shadow-capable variant
+        // resident so changing them never requires a shader reload.
+        list.push_back( {"SHD_ENABLE",           "1"} );
+        // Compile both kernels once; quality is selected at runtime.
+        list.push_back( {"SHD_FILTER_16TAP_PCF", "1"} );
+        list.push_back( {"SHD_FILTER_PCSS",      useSimpleShadowFallback ? "0" : "1"} );
+        static_assert( MAX_CSM_CASCADES == 4, "Update MAX_CSM_CASCADES shader macro literal" );
+        list.push_back( {"MAX_CSM_CASCADES",     "4"} );
+        list.push_back( {"SHADOW_ATLAS",         (FeatureLevel10Compatibility || s.DebugSettings.FeatureSet.UseShadowAtlas) ? "1" : "0"} );
+        list.push_back( {"SHD_GATHER_PCF",       useSimpleShadowFallback ? "0" : "1"} );
+        list.push_back( {"FP_USE_SHADOW_MASK",   s.DebugSettings.FeatureSet.UseScreenSpaceShadowMask ? "1" : "0"} );
+        // Tap counts and sample rotation are selected at runtime.
+        list.push_back( {"SHD_BLUE_NOISE",        "1"} );
+        list.push_back( {"PCSS_BLOCKER_TAPS",     "8"} );
+        list.push_back( {"PCSS_FILTER_TAPS_NEAR", "16"} );
+        list.push_back( {"PCF_FILTER_TAPS_NEAR",  "16"} );
+        list.push_back( {"PCF_FILTER_TAPS_FAR",   "4"} );
+    };
+
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_UnderwaterFinal>( "PS_PFX_UnderwaterFinal.hlsl" )
+        .with_macros( shadowMacroBuilder ) );
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_UnderwaterBubbles>( "PS_PFX_UnderwaterBubbles.hlsl" )
         .with_entrypoint( "PSMain" ) );
 
@@ -636,32 +663,6 @@ XRESULT D3D11ShaderManager::Init() {
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_DS_PointLightDynShadow>( "PS_DS_PointLightDynShadow.hlsl" )
         .with_category( ShaderCategory::LightsAndShadows ) );
-
-    // Shadow macro builder shared by all shader variants that sample CSM data
-    ShaderInfo::MacroBuilder shadowMacroBuilder = [](std::vector<D3D_SHADER_MACRO>& list) {
-        const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
-
-        const bool useSimpleShadowFallback =
-            FeatureLevel10Compatibility || s.DebugSettings.FeatureSet.UseShadowAtlas;
-        // Shadow Quality and the Advanced CSM controls are runtime-controlled
-        // through the shadow constant buffer. Keep one shadow-capable variant
-        // resident so changing them never requires a shader reload.
-        list.push_back( {"SHD_ENABLE",           "1"} );
-        // Compile both kernels once; quality is selected at runtime.
-        list.push_back( {"SHD_FILTER_16TAP_PCF", "1"} );
-        list.push_back( {"SHD_FILTER_PCSS",      useSimpleShadowFallback ? "0" : "1"} );
-        static_assert( MAX_CSM_CASCADES == 4, "Update MAX_CSM_CASCADES shader macro literal" );
-        list.push_back( {"MAX_CSM_CASCADES",     "4"} );
-        list.push_back( {"SHADOW_ATLAS",         (FeatureLevel10Compatibility || s.DebugSettings.FeatureSet.UseShadowAtlas) ? "1" : "0"} );
-        list.push_back( {"SHD_GATHER_PCF",       useSimpleShadowFallback ? "0" : "1"} );
-        list.push_back( {"FP_USE_SHADOW_MASK",   s.DebugSettings.FeatureSet.UseScreenSpaceShadowMask ? "1" : "0"} );
-        // Tap counts and sample rotation are selected at runtime.
-        list.push_back( {"SHD_BLUE_NOISE",        "1"} );
-        list.push_back( {"PCSS_BLOCKER_TAPS",     "8"} );
-        list.push_back( {"PCSS_FILTER_TAPS_NEAR", "16"} );
-        list.push_back( {"PCF_FILTER_TAPS_NEAR",  "16"} );
-        list.push_back( {"PCF_FILTER_TAPS_FAR",   "4"} );
-    };
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_Simple_Window>( "PS_Simple.hlsl" )
         .with_macros( shadowMacroBuilder )

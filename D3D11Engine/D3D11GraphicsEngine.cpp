@@ -70,7 +70,6 @@
 namespace wrl = Microsoft::WRL;
 
 const XMFLOAT4 UNDERWATER_COLOR_MOD = XMFLOAT4( 0.5f, 0.7f, 1.0f, 1.0f );
-constexpr float kOceanWaterlineBandMargin = 80.0f;
 
 static const GUID IID_IDXGIVkInteropAdapter = { 0x3A6D8F2C, 0xB0E8, 0x4AB4, { 0xB4, 0xDC, 0x4F, 0xD2, 0x48, 0x91, 0xBF, 0xA5 } };
 static const GUID IID_IDXGIDeviceRenderDoc = { 0xa7aa6116, 0x9c8d, 0x4bba, { 0x90, 0x83, 0xb4, 0xd8, 0x16, 0xb7, 0x1b, 0x78 } };
@@ -586,15 +585,6 @@ namespace
 
 
 
-    bool IsOceanWaterTexture( zCTexture* texture ) {
-        if ( !texture ) {
-            return false;
-        }
-
-        const std::string stem = NormalizeVisualStemForMarker( texture->GetNameWithoutExt() );
-        return stem.rfind( "NW_WATER_LAKE", 0 ) == 0;
-    }
-
     bool IsWaterfallWaterTexture( zCTexture* texture ) {
         if ( !texture ) {
             return false;
@@ -607,7 +597,7 @@ namespace
     }
 
 
-    void FillWaterMaterialInfo( WaterMaterialInfoConstantBuffer& wmcb, zCTexture* texture ) {
+    void FillWaterMaterialInfo( WaterMaterialInfoConstantBuffer& wmcb, zCTexture* texture, float cameraUnderwater ) {
         const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
         const bool addonWorldOcean = world
             && NormalizeVisualStemForMarker( world->WorldName ) == "ADDONWORLD";
@@ -616,14 +606,14 @@ namespace
         wmcb.WM_OceanClimate = addonWorldOcean ? 1.0f : 0.0f;
         wmcb.WM_DisableRainEffects = 0.0f;
         wmcb.WM_OceanWaterTintStrength = addonWorldOcean ? 0.18f : 0.18f;
-        wmcb.WM_IsOceanWater = IsOceanWaterTexture( texture ) ? 1.0f : 0.0f;
+        wmcb.WM_IsOceanWater = GothicAPI::IsOceanWaterTexture( texture ) ? 1.0f : 0.0f;
         // Preserve chroma without changing exposure.
         wmcb.WM_OceanWaterTint = addonWorldOcean
             ? XMFLOAT3( 0.86f, 1.10f, 1.03f )
             : XMFLOAT3( 0.90f, 1.03f, 1.08f );
         wmcb.WM_IsWaterfall = IsWaterfallWaterTexture( texture ) ? 1.0f : 0.0f;
         // Used by ocean water; legacy water ignores it.
-        wmcb.WM_CameraUnderwater = Engine::GAPI->IsUnderWater() ? 1.0f : 0.0f;
+        wmcb.WM_CameraUnderwater = cameraUnderwater;
         const auto& rendererSettings = Engine::GAPI->GetRendererState().RendererSettings;
         wmcb.WM_AnimateWater = rendererSettings.GetEffectiveWaterAnimation() ? 1.0f : 0.0f;
         wmcb.WM_CoveragePass = 0.0f;
@@ -7660,27 +7650,24 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
         };
     } );
 
-    // Run underwater post-FX when submerged OR inside the tight band around the instantaneous
-    // ocean wave height so piers/ship decks/deep water incur zero extra split-view overhead.
-    float frameWaterSurfaceY = 0.0f;
-    bool runUnderwaterPass = Engine::GAPI->GetWaterSurfaceHeightAtCamera( frameWaterSurfaceY );
-    if ( !runUnderwaterPass && !FeatureLevel10Compatibility && Ocean && Ocean->Ready()
-        && Engine::GAPI->GetRendererState().RendererSettings.GetEffectiveWaterAnimation() ) {
-        if ( const ShoreField* shoreField = Engine::GAPI->GetShoreField() ) {
-            const XMFLOAT3 camPos = Engine::GAPI->GetCameraPosition();
-            if ( shoreField->SampleSurfaceHeight( camPos.x, camPos.z ) > -1.0e8f
-                && camPos.y < frameWaterSurfaceY + kOceanWaterlineBandMargin ) {
-                runUnderwaterPass = true;
-            }
-        }
-    }
+    // Run underwater post-FX when submerged OR inside the ocean-wave waterline band so
+    // flat legacy water, tunnels, piers, and deep water incur zero extra split-view overhead.
+    const GothicAPI::WaterSurfaceQuery waterQuery = Engine::GAPI->QueryWaterSurfaceAtCamera();
+    const bool runOceanSplitBand = !FeatureLevel10Compatibility
+        && Ocean && Ocean->Ready()
+        && Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.UseMDI
+        && Engine::GAPI->GetRendererState().RendererSettings.GetEffectiveWaterAnimation()
+        && waterQuery.IsOceanSurface
+        && waterQuery.HasOceanWaves
+        && waterQuery.InSurfaceBand;
+    const bool runUnderwaterPass = waterQuery.IsUnderWater || runOceanSplitBand;
     if ( runUnderwaterPass ) {
         graph.AddPass( RG_PASS_NAME("Draw UnderwaterFX"), [&]( RGBuilder& builder, RenderPass& pass ) {
             builder.Write( backBufferHandle );
 
-            pass.m_executeCallback = [this](const RenderGraph&) {
+            pass.m_executeCallback = [this, waterQuery](const RenderGraph&) {
                 TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Draw UnderwaterFX" );
-                DrawUnderwaterEffects();
+                DrawUnderwaterEffects( &waterQuery );
             };
         } );
     }
@@ -8698,20 +8685,6 @@ void D3D11GraphicsEngine::SetupWaterVertexPipeline() {
         Engine::GAPI->GetWrappedWorldMesh()->MeshIndexBuffer, 0, 0 );
 }
 
-namespace {
-    float ComputeOceanStormBoost( GSky* sky ) {
-        if ( !sky ) {
-            return 0.0f;
-        }
-        const auto& acb = sky->GetAtmosphereCB();
-        const float liquidRain = std::clamp( acb.AC_Pad12, 0.0f, 1.0f );
-        const float snow = std::clamp( acb.AC_Pad13, 0.0f, 1.0f );
-        const float cloud = std::clamp( (acb.AC_Pad5.x - 0.30f) / 0.60f, 0.0f, 1.0f );
-        const float stormCloud = cloud * (1.0f - snow);
-        return std::clamp( std::max( liquidRain, stormCloud * 0.45f ), 0.0f, 1.0f );
-    }
-}
-
 bool D3D11GraphicsEngine::PrepareOceanTessellation( ConstantBufferAllocation& outAlloc, ID3D11ShaderResourceView*& outShoreSrv ) {
     outAlloc = {};
     outShoreSrv = nullptr;
@@ -8751,7 +8724,7 @@ bool D3D11GraphicsEngine::PrepareOceanTessellation( ConstantBufferAllocation& ou
     ot.OT_Params.y = 100.0f;
     ot.OT_Params.w = OceanFFT::GetSurface().WindDrift();
 
-    const float stormBoost = ComputeOceanStormBoost( Engine::GAPI->GetSky() );
+    const float stormBoost = GothicAPI::ComputeOceanStormBoost( Engine::GAPI->GetSky() );
     ot.OT_WaveParams = float4( 1.0f, 1.0f, stormBoost, 0.0f );
     auto* cbPool = GetDynamicConstantBufferPool();
     if ( !cbPool ) {
@@ -8902,7 +8875,7 @@ void D3D11GraphicsEngine::PrepareWaterZPrepass( ID3D11RenderTargetView* waterCov
         && Engine::GAPI->GetLoadedWorldInfo()->BspTree->GetBspTreeMode() == zBSP_MODE_OUTDOOR;
     bool hasVisibleOcean = false;
     for ( const WaterTextureBatch& batch : m_WaterBatches ) {
-        if ( IsOceanWaterTexture( batch.texture ) ) {
+        if ( GothicAPI::IsOceanWaterTexture( batch.texture ) ) {
             hasVisibleOcean = true;
             break;
         }
@@ -8925,7 +8898,7 @@ void D3D11GraphicsEngine::PrepareWaterZPrepass( ID3D11RenderTargetView* waterCov
     if ( regularWaterDrawCount > 0 && useWaterMDI ) {
         bool tessBound = false;
         for ( const WaterTextureBatch& batch : m_WaterBatches ) {
-            const bool wantTess = oceanTessEnabled && IsOceanWaterTexture( batch.texture );
+            const bool wantTess = oceanTessEnabled && GothicAPI::IsOceanWaterTexture( batch.texture );
             if ( wantTess != tessBound ) {
                 if ( wantTess ) BindOceanTessellation( oceanTessAlloc, oceanShoreSrv );
                 else UnbindOceanTessellation();
@@ -9139,12 +9112,13 @@ void D3D11GraphicsEngine::DrawWaterSurfaces(
         ConstantBufferAllocation oceanTessAlloc = {};
         ID3D11ShaderResourceView* oceanShoreSrv = nullptr;
         const bool oceanTessEnabled = PrepareOceanTessellation( oceanTessAlloc, oceanShoreSrv );
+        const float cameraUnderwater = Engine::GAPI->IsUnderWater() ? 1.0f : 0.0f;
 
         if ( useWaterMDI ) {
             // MDI path: one MDI call per texture batch
             bool tessBound = false;
             for ( const auto& batch : m_WaterBatches ) {
-                const bool wantTess = oceanTessEnabled && IsOceanWaterTexture( batch.texture );
+                const bool wantTess = oceanTessEnabled && GothicAPI::IsOceanWaterTexture( batch.texture );
                 if ( wantTess != tessBound ) {
                     if ( wantTess ) BindOceanTessellation( oceanTessAlloc, oceanShoreSrv );
                     else UnbindOceanTessellation();
@@ -9155,7 +9129,7 @@ void D3D11GraphicsEngine::DrawWaterSurfaces(
                 batch.texture->Bind( 0 );
 
                 WaterMaterialInfoConstantBuffer wmcb = {};
-                FillWaterMaterialInfo( wmcb, batch.texture );
+                FillWaterMaterialInfo( wmcb, batch.texture, cameraUnderwater );
                 ActivePS->GetBuffer( "WaterMaterialInfo" ).Update( &wmcb ).Bind();
 
                 DrawMultiIndexedInstancedIndirect( Context.Get(),
@@ -9173,7 +9147,7 @@ void D3D11GraphicsEngine::DrawWaterSurfaces(
                 batch.texture->Bind( 0 );
 
                 WaterMaterialInfoConstantBuffer wmcb = {};
-                FillWaterMaterialInfo( wmcb, batch.texture );
+                FillWaterMaterialInfo( wmcb, batch.texture, cameraUnderwater );
                 ActivePS->GetBuffer( "WaterMaterialInfo" ).Update( &wmcb ).Bind();
 
                 for ( unsigned int i = 0; i < batch.drawCount; i++ ) {
@@ -12949,25 +12923,17 @@ DirectX::XMFLOAT3 D3D11GraphicsEngine::GetDynamicWorldCubemapCaptureOrigin() con
 }
 
 static bool TryGetAttachedPlayerCubemapOrigin( XMVECTOR& outOrigin ) {
-    if ( !Engine::GAPI || zCCamera::IsFreeLookActive() )
+    if ( !Engine::GAPI )
         return false;
-    zCVob* player = Engine::GAPI->GetPlayerVob();
-    if ( !player )
+    XMFLOAT3 playerPos = {};
+    if ( Engine::GAPI->GetCameraViewMode( &playerPos ) == GothicAPI::CameraViewMode::Freecam )
         return false;
-    XMVECTOR camPos = Engine::GAPI->GetCameraPositionXM();
-    XMVECTOR playerPos = player->GetPositionWorldXM();
-    float distToPlayerSq = XMVectorGetX( XMVector3LengthSq( camPos - playerPos ) );
-    // 25 meters (2500 units): maximum 3rd-person zoom is ~12-15m, anything beyond is detached camera
-    if ( distToPlayerSq < 2500.0f * 2500.0f ) {
-        outOrigin = XMVectorAdd( playerPos, XMVectorSet( 0.0f, 10.0f, 0.0f, 0.0f ) );
-        return true;
-    }
-    return false;
+    outOrigin = XMVectorSet( playerPos.x, playerPos.y + 10.0f, playerPos.z, 0.0f );
+    return true;
 }
 
 bool D3D11GraphicsEngine::IsDetachedWorldCubemapCamera() const {
-    XMVECTOR attachedOrigin;
-    return !TryGetAttachedPlayerCubemapOrigin( attachedOrigin );
+    return !Engine::GAPI || Engine::GAPI->GetCameraViewMode() == GothicAPI::CameraViewMode::Freecam;
 }
 
 /** Calculates projection origin for dynamic world cubemap:
@@ -14714,7 +14680,7 @@ void D3D11GraphicsEngine::DrawUnderwaterBubbles() {
     Context->Draw( drawCount * 6, 0 );
 }
 
-void D3D11GraphicsEngine::DrawUnderwaterEffects() {
+void D3D11GraphicsEngine::DrawUnderwaterEffects( const GothicAPI::WaterSurfaceQuery* precomputedQuery ) {
     if ( Engine::IsShuttingDown() || !Engine::GAPI || !Context || !PfxRenderer
         || !HDRBackBuffer || !DistortionTexture || !GetDepthBuffer() ) {
         return;
@@ -14725,8 +14691,13 @@ void D3D11GraphicsEngine::DrawUnderwaterEffects() {
     }
 
     const XMFLOAT3 camPos = Engine::GAPI->GetCameraPosition();
-    float waterSurfaceY = camPos.y + 400.0f;
-    const bool isUnderWater = Engine::GAPI->GetWaterSurfaceHeightAtCamera( waterSurfaceY );
+    const GothicAPI::WaterSurfaceQuery waterQuery = precomputedQuery
+        ? *precomputedQuery
+        : Engine::GAPI->QueryWaterSurfaceAtCamera();
+    const bool isUnderWater = waterQuery.IsUnderWater;
+    const float waterSurfaceY = (waterQuery.IsUnderWater || waterQuery.InSurfaceBand)
+        ? waterQuery.WaterSurfaceY
+        : (camPos.y + 400.0f);
 
     if ( isUnderWater ) {
         DrawUnderwaterBubbles();
@@ -14744,8 +14715,8 @@ void D3D11GraphicsEngine::DrawUnderwaterEffects() {
         && NormalizeVisualStemForMarker( world->WorldName ) == "ADDONWORLD";
 
     const ShoreField* shoreField = Engine::GAPI->GetShoreField();
-    const float oceanBaseWaterY = shoreField ? shoreField->SampleSurfaceHeight( camPos.x, camPos.z ) : -1.0e9f;
-    const bool inOceanWater = oceanBaseWaterY > -1.0e8f;
+    const float oceanBaseWaterY = waterQuery.IsOceanSurface ? waterQuery.BaseWaterY : -1.0e9f;
+    const bool inOceanWater = waterQuery.IsOceanSurface;
     const auto& rendererSettings = Engine::GAPI->GetRendererState().RendererSettings;
 
     ID3D11ShaderResourceView* oceanDispSRV = ( Ocean && Ocean->Ready() ) ? Ocean->DispSRV() : nullptr;
@@ -14755,8 +14726,10 @@ void D3D11GraphicsEngine::DrawUnderwaterEffects() {
         && oceanDispSRV != nullptr
         && shoreFieldSRV != nullptr
         && inOceanWater
+        && waterQuery.HasOceanWaves
+        && rendererSettings.DebugSettings.FeatureSet.UseMDI
         && rendererSettings.GetEffectiveWaterAnimation()
-        && std::abs( camPos.y - waterSurfaceY ) <= kOceanWaterlineBandMargin;
+        && waterQuery.InSurfaceBand;
 
     RefractionInfoConstantBuffer ricb = {};
     ricb.RI_Projection = Engine::GAPI->GetProjectionMatrix();
@@ -14783,7 +14756,7 @@ void D3D11GraphicsEngine::DrawUnderwaterEffects() {
         uwo.UWO_Tile = float4( cascades.c[0].length, cascades.c[1].length, cascades.c[2].length, cascades.c[3].length );
         uwo.UWO_ShoreMap = float4( shoreField->GetMapping() );
         uwo.UWO_Params = float4( 1.0f, static_cast<float>( cascades.size ), 100.0f, OceanFFT::GetSurface().WindDrift() );
-        uwo.UWO_WaveParams = float4( 1.0f, 1.0f, ComputeOceanStormBoost( Engine::GAPI->GetSky() ), oceanBaseWaterY );
+        uwo.UWO_WaveParams = float4( 1.0f, 1.0f, GothicAPI::ComputeOceanStormBoost( Engine::GAPI->GetSky() ), oceanBaseWaterY );
     }
 
     if ( auto* cbPool = GetDynamicConstantBufferPool() ) {

@@ -459,11 +459,35 @@ public:
     /** Removes the given quadmark */
     void RemoveQuadMark( zCQuadMark* mark );
 
+    enum class CameraViewMode : uint8_t {
+        ThirdPerson = 0,
+        FirstPerson = 1,
+        Freecam = 2
+    };
+
+    struct WaterSurfaceQuery {
+        bool IsUnderWater = false;
+        bool InSurfaceBand = false;
+        bool IsOceanSurface = false;
+        bool HasOceanWaves = false;
+        float BaseWaterY = 0.0f;
+        float WaterSurfaceY = 0.0f;
+    };
+
+    /** Returns the active camera view mode (and optionally the player world position when attached). */
+    CameraViewMode GetCameraViewMode( XMFLOAT3* outPlayerPos = nullptr );
+
+    /** Returns true when texture uses the animated ocean lake material family (NW_WATER_LAKE*). */
+    static bool IsOceanWaterTexture( const zCTexture* texture );
+
+    /** Computes the weather storm boost factor [0..1] for ocean wave scaling. */
+    static float ComputeOceanStormBoost( GSky* sky );
+
+    /** Evaluates camera submersion and waterline band state for ocean/legacy water. */
+    WaterSurfaceQuery QueryWaterSurfaceAtCamera();
+
     /** Returns wether the camera is underwater or not */
     bool IsUnderWater();
-
-    /** Returns true if the camera is underwater and writes the water surface Y above it. */
-    bool GetWaterSurfaceHeightAtCamera( float& outWaterY );
 
     struct UnderwaterBubble {
         XMFLOAT3 Position = XMFLOAT3( 0.0f, 0.0f, 0.0f );
