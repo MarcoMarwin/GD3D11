@@ -281,6 +281,7 @@ std::unique_ptr<ShoreField> ShoreField::Bake( const std::map<int, std::map<int, 
 
     std::vector<uint16_t> texels;
     std::vector<float> surfaceHeights;
+    std::vector<uint8_t> oceanSurface;
     size_t landCount = 0;
     size_t waterCount = 0;
     size_t filteredObstacleCount = 0;
@@ -291,7 +292,7 @@ std::unique_ptr<ShoreField> ShoreField::Bake( const std::map<int, std::map<int, 
         std::vector<float> water( g.Count(), kNone );
         std::vector<float> top( g.Count(), kNone );
         std::vector<float> floor( g.Count(), kNone );
-        std::vector<uint8_t> oceanSurface( g.Count(), 0 );
+        oceanSurface.resize( g.Count(), 0 );
         ForEachTriangle( sections, [&]( ETriangleKind kind, const XMFLOAT3& a, const XMFLOAT3& b, const XMFLOAT3& c ) {
             if ( !IsWaterKind( kind ) ) return;
             const uint8_t isOcean = (kind == ETriangleKind::OceanWater) ? 1u : 0u;
