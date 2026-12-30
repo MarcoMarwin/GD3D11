@@ -95,7 +95,7 @@ namespace {
     void RepairZeroLengthVertexNormals( std::vector<ExVertexStruct>& vertices, const std::vector<VERTEX_INDEX>& indices ) {
         bool anyZero = false;
         for ( const auto& vx : vertices ) {
-            if ( IsDegenerateNormal( XMLoadFloat3( &vx.Normal ) ) ) {
+            if ( IsDegenerateNormal( XMLoadFloat3( vx.Normal.toXMFLOAT3() ) ) ) {
                 anyZero = true;
                 break;
             }
@@ -112,16 +112,16 @@ namespace {
             if ( i0 >= vertices.size() || i1 >= vertices.size() || i2 >= vertices.size() ) {
                 continue;
             }
-            const XMVECTOR p0 = XMLoadFloat3( &vertices[i0].Position );
-            const XMVECTOR p1 = XMLoadFloat3( &vertices[i1].Position );
-            const XMVECTOR p2 = XMLoadFloat3( &vertices[i2].Position );
+            const XMVECTOR p0 = XMLoadFloat3( vertices[i0].Position.toXMFLOAT3() );
+            const XMVECTOR p1 = XMLoadFloat3( vertices[i1].Position.toXMFLOAT3() );
+            const XMVECTOR p2 = XMLoadFloat3( vertices[i2].Position.toXMFLOAT3() );
             const XMVECTOR faceNormal = XMVector3Cross( p1 - p0, p2 - p0 );
             if ( IsDegenerateNormal( faceNormal ) ) {
                 continue;
             }
 
             for ( VERTEX_INDEX idx : { i0, i1, i2 } ) {
-                if ( IsDegenerateNormal( XMLoadFloat3( &vertices[idx].Normal ) ) ) {
+                if ( IsDegenerateNormal( XMLoadFloat3( vertices[idx].Normal.toXMFLOAT3() ) ) ) {
                     XMFLOAT3 sum;
                     XMStoreFloat3( &sum, XMLoadFloat3( &accum[idx] ) + faceNormal );
                     accum[idx] = sum;
@@ -130,7 +130,7 @@ namespace {
         }
 
         for ( size_t i = 0; i < vertices.size(); i++ ) {
-            if ( !IsDegenerateNormal( XMLoadFloat3( &vertices[i].Normal ) ) ) {
+            if ( !IsDegenerateNormal( XMLoadFloat3( vertices[i].Normal.toXMFLOAT3() ) ) ) {
                 continue;
             }
 
@@ -139,7 +139,7 @@ namespace {
                 ? XMVectorSet( 0.0f, 1.0f, 0.0f, 0.0f )
                 : XMVector3Normalize( n );
 
-            XMStoreFloat3( &vertices[i].Normal, n );
+            XMStoreFloat3( vertices[i].Normal.toXMFLOAT3(), n );
         }
     }
 
@@ -1476,7 +1476,7 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
                 ExVertexStruct& vx = vertices.back();
                 XMStoreFloat3( vx.Position.toXMFLOAT3(), XMVector3TransformCoord( XMLoadFloat3( &posList[wedge.position] ), nodeTransformT ) );
                 vx.TexCoord = wedge.texUV;
-                XMStoreFloat3( vx.Normal.toXMFLOAT3(), XMVector3Normalize( XMVector3TransformNormal( XMLoadFloat3( &wedge.normal ), nodeTransformT ) ) );
+                XMStoreFloat3( vx.Normal.toXMFLOAT3(), XMVector3Normalize( XMVector3TransformNormal( XMLoadFloat3( wedge.normal.toXMFLOAT3() ), nodeTransformT ) ) );
                 vx.Color = 0xFFFFFFFF;
             }
 
