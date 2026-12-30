@@ -35,6 +35,11 @@ public:
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldVobAddedToWorld, hooked_VobAddedToWorld  );
 
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld, hooked_LoadWorld  );
+#ifndef BUILD_SPACER
+        if constexpr ( GothicMemoryLocations::zCWorld::Destructor != 0 ) {
+            DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDestructor, hooked_Destructor  );
+        }
+#endif
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldVobRemovedFromWorld, hooked_zCWorldVobRemovedFromWorld  );
         //DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDisposeWorld, hooked_zCWorldDisposeWorld  );
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs, hooked_zCWorldDisposeVobs  );
@@ -117,7 +122,7 @@ public:
     }
     */
 
-    static void __fastcall hooked_zCWorldDisposeVobs( zCWorld* thisptr, void* unknwn, zCTree<zCVob>* tree ) {
+    static int __fastcall hooked_zCWorldDisposeVobs( zCWorld* thisptr, void* unknwn, zCTree<zCVob>* tree ) {
         ZoneScoped;
         if ( !Engine::IsShuttingDown() ) {
             GothicAPI* gapi = Engine::GAPI;
@@ -126,8 +131,23 @@ public:
                 gapi->ResetVobs();
             }
         }
-        HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
+        return HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
     }
+
+#ifndef BUILD_SPACER
+    static void __fastcall hooked_Destructor( zCWorld* thisptr, void* unknwn ) {
+        if ( !Engine::IsShuttingDown() && Engine::GAPI ) {
+            auto* worldInfo = Engine::GAPI->GetLoadedWorldInfo();
+            if ( worldInfo && thisptr == worldInfo->MainWorld ) {
+                worldInfo->MainWorld = nullptr;
+            }
+        }
+        if ( thisptr ) {
+            thisptr->ReleaseActiveSkyController();
+        }
+        HookedFunctions::OriginalFunctions.original_zCWorldDestructor( thisptr );
+    }
+#endif
 
     static void __fastcall hooked_zCWorldVobRemovedFromWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
         hook_infunc
@@ -141,19 +161,20 @@ public:
         HookedFunctions::OriginalFunctions.original_zCWorldVobRemovedFromWorld( thisptr, vob );
     }
 
-    static void __fastcall hooked_LoadWorld( zCWorld* thisptr, void* unknwn, const zSTRING& fileName, const int loadMode ) {
+    static int __fastcall hooked_LoadWorld( zCWorld* thisptr, void* unknwn, const zSTRING& fileName, const int loadMode ) {
         ZoneScoped;
         GothicAPI* gapi = Engine::GAPI;
         if ( gapi && !Engine::IsShuttingDown() ) {
             gapi->OnLoadWorld( fileName.ToChar(), loadMode );
         }
-        HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode );
+        const int result = HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode );
         if ( gapi && !Engine::IsShuttingDown() ) {
             auto* worldInfo = gapi->GetLoadedWorldInfo();
             if ( worldInfo ) {
                 worldInfo->MainWorld = thisptr;
             }
         }
+        return result;
     }
 
     static void __fastcall hooked_VobAddedToWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
@@ -250,8 +271,12 @@ public:
                 camera.SetFarPlane( 25000.0f );
                 HookedFunctions::OriginalFunctions.original_zCWorldRender( thisptr, camera );
             }
+            gapi->FlushPendingVobRemovals();
         }
     }
+
+    /** Clears global activeSkyControler if it still points into this dying world. */
+    void ReleaseActiveSkyController();
 
     zCTree<zCVob>* GetGlobalVobTree() {
         return reinterpret_cast<zCTree<zCVob>*>(THISPTR_OFFSET( GothicMemoryLocations::zCWorld::Offset_GlobalVobTree ));
@@ -271,5 +296,13 @@ public:
 
     void RemoveVob( zCVob* vob ) {
         reinterpret_cast<void( __fastcall* )( zCWorld*, int, zCVob* )>( GothicMemoryLocations::zCWorld::RemoveVob )( this, 0, vob );
+    }
+
+    void RemoveVobLikeEngine( zCVob* vob ) {
+#ifdef BUILD_SPACER
+        RemoveVob( vob );
+#else
+        reinterpret_cast<void( __fastcall* )( zCWorld*, int, zCVob* )>( GothicMemoryLocations::oCWorld::RemoveVob )( this, 0, vob );
+#endif
     }
 };

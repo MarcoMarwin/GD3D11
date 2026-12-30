@@ -13,6 +13,7 @@
 #include "zCWorld.h"
 #include "corecrt_io.h"
 #include <cmath>
+#include <utility>
 
 GSky::GSky() {
     Atmosphere.Kr = 0.0075f;
@@ -33,6 +34,8 @@ GSky::GSky() {
 }
 
 GSky::~GSky() {
+    HoldZenTexture( NightTexture_Zen, nullptr );
+    HoldZenTexture( CloudTexture_Zen, nullptr );
     for ( unsigned int i = 0; i < SkyTextures.size(); i++ ) {
         SAFE_DELETE( SkyTextures[i] );
     }
@@ -223,6 +226,19 @@ void GSky::SetCustomCloudAndNightTexture( int idx, bool isNightTexture, bool isO
     }
 }
 
+void GSky::HoldZenTexture( zCTexture*& slot, zCTexture* texture ) {
+    if ( slot == texture ) {
+        return;
+    }
+    if ( texture ) {
+        zCObject_AddRef( texture );
+    }
+    zCTexture* old = std::exchange( slot, texture );
+    if ( old ) {
+        zCObject_Release( old );
+    }
+}
+
 /** Sets the custom sky texture */
 void GSky::SetCustomSkyTexture_ZenGin( bool isNightTexture, zCTexture* texture, bool isOldWorld ) {
     if ( !texture ) {
@@ -231,13 +247,13 @@ void GSky::SetCustomSkyTexture_ZenGin( bool isNightTexture, zCTexture* texture, 
             XLE( Engine::GraphicsEngine->CreateTexture( &nightTex ) );
             NightTexture.reset( nightTex );
             XLE( NightTexture->Init( "system\\Remaster\\Textures\\starsh.dds" ) );
-            NightTexture_Zen = nullptr;
+            HoldZenTexture( NightTexture_Zen, nullptr );
         } else {
             SetSkyTexture( isOldWorld ? ESkyTexture::ST_OldWorld : ESkyTexture::ST_NewWorld );
-            CloudTexture_Zen = nullptr;
+            HoldZenTexture( CloudTexture_Zen, nullptr );
         }
     } else {
-        (isNightTexture ? NightTexture_Zen : CloudTexture_Zen) = texture;
+        HoldZenTexture( isNightTexture ? NightTexture_Zen : CloudTexture_Zen, texture );
         if ( !isNightTexture ) {
             DaySkyTexture = isOldWorld ? ESkyTexture::ST_OldWorld : ESkyTexture::ST_NewWorld;
         }
@@ -299,9 +315,7 @@ XRESULT GSky::RenderSky() {
         snowWeight = 0.0f;
     }
     snowWeight = std::clamp( snowWeight, 0.0f, 1.0f );
-    const bool isIndoorWorld = Engine::GAPI->GetLoadedWorldInfo()
-        && Engine::GAPI->GetLoadedWorldInfo()->BspTree
-        && Engine::GAPI->GetLoadedWorldInfo()->BspTree->GetBspTreeMode() == zBSP_MODE_INDOOR;
+    const bool isIndoorWorld = Engine::GAPI->IsIndoorWorld();
     float snowAccumulation = (rainEnabled && snowCoverEnabled && !isIndoorWorld) ? Engine::GAPI->GetSnowAccumulation() : 0.0f;
     if ( !std::isfinite( snowAccumulation ) ) {
         snowAccumulation = 0.0f;

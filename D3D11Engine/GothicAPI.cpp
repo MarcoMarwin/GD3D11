@@ -906,7 +906,7 @@ bool IsLegacyWaterRingTexture( zCTexture* texture ) {
 
     bool ReadVdfsBytes( const char* filePath, std::vector<char>& out ) {
         auto vdfsFile = zFILE_VDFS::Create( filePath );
-        if ( !vdfsFile->Exists() || vdfsFile->Open( false ) != zERROR_NONE ) {
+        if ( !vdfsFile || !vdfsFile->Exists() || vdfsFile->Open( false ) != zERROR_NONE ) {
             return false;
         }
 
@@ -1767,6 +1767,20 @@ void GothicAPI::OnWorldUpdate() {
     }
 }
 
+#ifndef BUILD_SPACER
+void zCWorld::ReleaseActiveSkyController() {
+    auto& active = *reinterpret_cast<zCSkyController**>( GothicMemoryLocations::zCSkyController_Outdoor::OBJ_ActivezCSkyController );
+    // skyControlerIndoor is the member directly before skyControlerOutdoor.
+    auto** own = reinterpret_cast<zCSkyController**>( THISPTR_OFFSET( GothicMemoryLocations::zCWorld::Offset_SkyControllerOutdoor ) );
+    if ( !active || ( active != own[0] && active != own[-1] ) ) {
+        return;
+    }
+
+    zCWorld* session = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+    active = ( session && session != this ) ? session->GetSkyControllerOutdoor() : nullptr;
+}
+#endif
+
 /** Returns gothics fps-counter */
 int GothicAPI::GetFramesPerSecond() {
     return ((vidGetFPSRate)GothicMemoryLocations::Functions::vidGetFPSRate)();
@@ -1779,6 +1793,11 @@ bool GothicAPI::IsCameraIndoor() {
         return false;
 
     return ogame->_zCSession_camVob->GetGroundPoly()->GetLightmap() != nullptr;
+}
+
+bool GothicAPI::IsIndoorWorld() {
+    return LoadedWorldInfo && LoadedWorldInfo->MainWorld && LoadedWorldInfo->BspTree
+        && LoadedWorldInfo->BspTree->GetBspTreeMode() == zBSP_MODE_INDOOR;
 }
 
 /** Returns total time */
@@ -2044,6 +2063,12 @@ void GothicAPI::ResetVobs() {
         DestroyParticleEffect( vob );
     }
 
+    for ( zCVob* vob : PendingVobRemovals ) {
+        if ( vob ) {
+            zCObject_Release( vob );
+        }
+    }
+    PendingVobRemovals.clear();
     FrameThunderPolyStrips.clear();
     FlashVisuals.clear();
     ParticleEffectVobs.clear();
@@ -2055,11 +2080,14 @@ void GothicAPI::ResetVobs() {
     VobsByVisual.clear();
     SkeletalVobMap.clear();
 
-    // Delete static mesh visuals
-    for ( auto const& it : StaticMeshVisuals ) {
+    // Delete static mesh visuals from a local copy: ~MeshVisualInfo() releases
+    // MorphMeshVisual inline, which can re-enter OnVisualDeleted -> DropStaticMeshVisual
+    // and erase from StaticMeshVisuals.
+    auto staticMeshVisuals = std::move( StaticMeshVisuals );
+    StaticMeshVisuals.clear();
+    for ( auto const& it : staticMeshVisuals ) {
         delete it.second;
     }
-    StaticMeshVisuals.clear();
 
     // Cancel any in-flight async skeletal extractions before deleting SkeletalMeshVisuals/SkeletalMeshNpcs.
     AsyncVisualExtractor::CancelAndWaitAll();
@@ -2820,6 +2848,8 @@ void GothicAPI::CalcPolyStripMeshes() {
 void GothicAPI::CalcFlashMeshes() {
     ZoneScopedN( "GothicAPI::CalcFlashMeshes" );
     if ( !RendererState.RendererSettings.DrawParticleEffects || (FlashVisuals.empty() && FrameThunderPolyStrips.empty()) ) {
+        // Always drain even when particle effects are off so thunder bolts do not accumulate.
+        FrameThunderPolyStrips.clear();
         return;
     }
     
@@ -2830,14 +2860,17 @@ void GothicAPI::CalcFlashMeshes() {
     for ( auto it = FlashVisuals.begin(); it != FlashVisuals.end();) {
         zCFlash* flash = it->first;
         if ( XMVector3Greater(XMVector3LengthSq( flash->GetStartPositionWorld() - camPos ), vVfxRangeSq) &&
-            XMVector3Greater(XMVector3LengthSq( flash->GetEndPositionWorld() - camPos ), vVfxRangeSq) )
+            XMVector3Greater(XMVector3LengthSq( flash->GetEndPositionWorld() - camPos ), vVfxRangeSq) ) {
+            ++it;
             continue;
+        }
 
         if ( flash->RenderFlash( polyStrips ) ) {
             zCVob* connectedVob = it->second;
             it = FlashVisuals.erase( it );
             if ( connectedVob ) {
-                connectedVob->GetHomeWorld()->RemoveVob( connectedVob );
+                // Defer removal until after zCWorld::Render so zCFlash::Destructor does not mutate FlashVisuals mid-loop.
+                QueueVobRemoval( connectedVob );
             }
             continue;
         }
@@ -2879,7 +2912,11 @@ void GothicAPI::GetVisibleParticleEffectsList( std::vector<zCVob*>& pfxList ) {
         const float visualFxRange = RendererState.RendererSettings.GetEffectiveVisualFXDrawRadius();
         const XMVECTOR vVfxRangeSq = XMVectorReplicate( visualFxRange * visualFxRange );
 
-        for ( auto const& it : ParticleEffectVobs ) {
+        for ( size_t pfxIndex = 0; pfxIndex < ParticleEffectVobs.size(); ++pfxIndex ) {
+            zCVob* it = ParticleEffectVobs[pfxIndex];
+            if ( !it ) {
+                continue;
+            }
             const bool keepGroundFogVisible = IsGroundFogParticleVob( it );
             const bool keepLargeAreaParticleVisible = IsLargeAreaParticleVob( it );
             const bool keepLargeArea = keepLargeAreaParticleVisible || keepGroundFogVisible;
@@ -3221,92 +3258,22 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
         WeaponPolyStripVisuals.erase( polyStrip );
     }
 
+    std::vector<zCVob*> orphanedVobs;
+
     // Check every extension
     for ( unsigned int i = 0; i < extv.size(); i++ ) {
         std::string& ext = extv[i];
 
         // Delete according to the type
         if ( ext == ".3DS" ) {
-            // Clear the visual from all vobs (TODO: This may be slow!)
-            for ( auto it = VobMap.begin(); it != VobMap.end();) {
-                if ( !it->second->VisualInfo ) { // This happens sometimes, so get rid of it
-                    delete it->second;
-                    it = VobMap.erase( it );
-                    continue;
-                }
-
-                if ( it->second->VisualInfo->Visual == static_cast<zCProgMeshProto*>(visual) ) {
-                    it->second->VisualInfo = nullptr;
-                }
-                ++it;
-            }
-
-            delete StaticMeshVisuals[static_cast<zCProgMeshProto*>(visual)];
-            StaticMeshVisuals.erase( static_cast<zCProgMeshProto*>(visual) );
+            DropStaticMeshVisual( static_cast<zCProgMeshProto*>(visual), orphanedVobs );
             break;
         } else if ( ext == ".MDS" || ext == ".ASC" ) {
             // We can load some MDS/ASC models as inventory objects
-            zCProgMeshProto* pm = static_cast<zCProgMeshProto*>(visual);
-            auto vit = StaticMeshVisuals.find( pm );
-            if ( vit != StaticMeshVisuals.end() ) {
-                // Clear the visual from all vobs (TODO: This may be slow!)
-                for ( auto it = VobMap.begin(); it != VobMap.end();) {
-                    if ( !it->second->VisualInfo ) { // This happens sometimes, so get rid of it
-                        delete it->second;
-                        it = VobMap.erase( it );
-                        continue;
-                    }
+            DropStaticMeshVisual( static_cast<zCProgMeshProto*>(visual), orphanedVobs );
 
-                    if ( it->second->VisualInfo->Visual == pm ) {
-                        it->second->VisualInfo = nullptr;
-                    }
-                    ++it;
-                }
-
-                delete StaticMeshVisuals[pm];
-                StaticMeshVisuals.erase( pm );
-            }
-
-            zCModel* zmodel = static_cast<zCModel*>(visual);
-            if ( zmodel->GetMainPrototypeReferences() <= 1 ) { // Check if it is the last reference in prototype so that we can delete this visual
-                std::string str = zmodel->GetVisualName();
-                if ( str.empty() ) { // Happens when the model has no skeletal-mesh
-                    zSTRING mds = zmodel->GetModelName();
-                    str = mds.ToChar();
-                }
-
-                auto it = SkeletalMeshVisuals.find( str );
-                if ( it != SkeletalMeshVisuals.end() ) {
-                    // Find vobs using this visual
-                    for ( SkeletalVobInfo* vobInfo : SkeletalMeshVobs ) {
-                        if ( vobInfo->VisualInfo == it->second ) {
-                            vobInfo->VisualInfo = nullptr;
-                        }
-                    }
-
-                    AsyncVisualExtractor::CancelAndWait( it->second );
-                    delete SkeletalMeshVisuals[str];
-                    SkeletalMeshVisuals.erase( str );
-                }
-            }
-
-            zCVob* homeVob = zmodel->GetHomeVob();
-            if ( homeVob && homeVob->GetVobType() == zVOB_TYPE_NSC ) {
-                oCNPC* npc = static_cast<oCNPC*>(homeVob);
-                auto it = SkeletalMeshNpcs.find( npc );
-                if ( it != SkeletalMeshNpcs.end() ) {
-                    // Find vobs using this visual
-                    for ( SkeletalVobInfo* vobInfo : SkeletalMeshVobs ) {
-                        if ( vobInfo->VisualInfo == it->second ) {
-                            vobInfo->VisualInfo = nullptr;
-                        }
-                    }
-
-                    AsyncVisualExtractor::CancelAndWait( it->second );
-                    delete SkeletalMeshNpcs[npc];
-                    SkeletalMeshNpcs.erase( npc );
-                }
-            }
+            // ~zCModel has already run inside ~zCVisual, so match only by visual pointer instead of calling model methods.
+            DropSkeletalVisualInfosOf( static_cast<zCModel*>(visual) );
             break;
         }
     }
@@ -3322,6 +3289,133 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
         if ( RendererState.RendererSettings.EnableDebugLog )
             LogInfo() << std::string( className ) << " had " + std::to_string( visualVobs.size() ) << " vobs";
 #endif
+    }
+
+    UnlinkOrphanedVobs( orphanedVobs );
+}
+
+void GothicAPI::DropStaticMeshVisual( zCProgMeshProto* key, std::vector<zCVob*>& orphanedVobs ) {
+    auto it = StaticMeshVisuals.find( key );
+    if ( it == StaticMeshVisuals.end() ) {
+        return;
+    }
+
+    MeshVisualInfo* dying = it->second;
+    for ( auto& [vob, vi] : VobMap ) {
+        if ( vi && vi->VisualInfo == dying ) {
+            vi->VisualInfo = nullptr;
+            orphanedVobs.push_back( vob );
+        }
+    }
+
+    StaticMeshVisuals.erase( it );
+    if ( Inventory ) {
+        Inventory->OnStaticVisualInfoDeleted( dying );
+    }
+    delete dying;
+}
+
+void GothicAPI::UnlinkOrphanedVobs( const std::vector<zCVob*>& orphanedVobs ) {
+    for ( zCVob* vob : orphanedVobs ) {
+        if ( !vob || VobMap.find( vob ) == VobMap.end() ) {
+            continue;
+        }
+
+        // Remove stale pointers from VobsByVisual even when the vob's own visual key differed (e.g. morph mesh) or was nulled.
+        for ( auto vit = VobsByVisual.begin(); vit != VobsByVisual.end(); ) {
+            auto& vec = vit->second;
+            vec.erase( std::remove_if( vec.begin(), vec.end(), [vob]( const BaseVobInfo* info ) {
+                return !info || info->Vob == vob;
+            } ), vec.end() );
+            if ( vec.empty() ) {
+                vit = VobsByVisual.erase( vit );
+            } else {
+                ++vit;
+            }
+        }
+
+        RegisteredVobs.erase( vob );
+        if ( Engine::GraphicsEngine ) {
+            Engine::GraphicsEngine->OnVobRemovedFromWorld( vob );
+        }
+        UnlinkVob( vob );
+    }
+}
+
+void GothicAPI::DropSkeletalVisualInfosOf( zCModel* zmodel ) {
+    zCVisual* visual = reinterpret_cast<zCVisual*>(zmodel);
+
+    for ( auto it = SkeletalMeshVisuals.begin(); it != SkeletalMeshVisuals.end(); ) {
+        SkeletalMeshVisualInfo* info = it->second;
+        if ( !info || info->Visual != visual ) {
+            ++it;
+            continue;
+        }
+
+        zCVisual* rebind = nullptr;
+        for ( SkeletalVobInfo* vobInfo : SkeletalMeshVobs ) {
+            if ( vobInfo && vobInfo->VisualInfo == info && vobInfo->Vob && vobInfo->Vob->GetVisual() != visual ) {
+                rebind = vobInfo->Vob->GetVisual();
+                break;
+            }
+        }
+
+        if ( rebind ) {
+            info->Visual = rebind;
+            ++it;
+            continue;
+        }
+
+        for ( SkeletalVobInfo* vobInfo : SkeletalMeshVobs ) {
+            if ( vobInfo && vobInfo->VisualInfo == info ) {
+                vobInfo->VisualInfo = nullptr;
+            }
+        }
+
+        AsyncVisualExtractor::CancelAndWait( info );
+        delete info;
+        it = SkeletalMeshVisuals.erase( it );
+    }
+
+    for ( auto it = SkeletalMeshNpcs.begin(); it != SkeletalMeshNpcs.end(); ) {
+        SkeletalMeshVisualInfo* info = it->second;
+        if ( !info || info->Visual != visual ) {
+            ++it;
+            continue;
+        }
+
+        for ( SkeletalVobInfo* vobInfo : SkeletalMeshVobs ) {
+            if ( vobInfo && vobInfo->VisualInfo == info ) {
+                vobInfo->VisualInfo = nullptr;
+            }
+        }
+
+        AsyncVisualExtractor::CancelAndWait( info );
+        delete info;
+        it = SkeletalMeshNpcs.erase( it );
+    }
+}
+
+void GothicAPI::OnVobDestroyed( zCVob* vob ) {
+    if ( !vob ) {
+        return;
+    }
+
+    auto it = SkeletalMeshNpcs.find( static_cast<oCNPC*>(vob) );
+    if ( it == SkeletalMeshNpcs.end() ) {
+        return;
+    }
+
+    SkeletalMeshVisualInfo* info = it->second;
+    SkeletalMeshNpcs.erase( it );
+    if ( info ) {
+        for ( SkeletalVobInfo* vobInfo : SkeletalMeshVobs ) {
+            if ( vobInfo && vobInfo->VisualInfo == info ) {
+                vobInfo->VisualInfo = nullptr;
+            }
+        }
+        AsyncVisualExtractor::CancelAndWait( info );
+        delete info;
     }
 }
 /** Draws a MeshInfo */
@@ -3377,6 +3471,12 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
     if ( !vob )
         return;
 
+    for ( auto& [flash, owner] : FlashVisuals ) {
+        if ( owner == vob ) {
+            owner = nullptr;
+        }
+    }
+
     WaterDisplacementActors.erase( vob );
     WaterDisplacementWakes.erase(
         std::remove_if( WaterDisplacementWakes.begin(), WaterDisplacementWakes.end(),
@@ -3399,7 +3499,15 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
 
     auto it = RegisteredVobs.find( vob );
     if ( it == RegisteredVobs.end() ) {
-        // Not registered
+        // zCVobLight has no visual, so OnAddVob never inserts it into RegisteredVobs.
+        // Still unlink tracked lights to avoid dangling pointers in VobLightMap,
+        // BSP light lists, RendererPointLights, and OilLampEmission* links.
+        if ( VobLightMap.find( static_cast<zCVobLight*>( vob ) ) != VobLightMap.end() ) {
+            if ( GetCurrentThreadId() == MainThreadID && Engine::WorkerThreadPool ) {
+                Engine::WorkerThreadPool->clearAndFlush();
+            }
+            UnlinkVob( vob );
+        }
         return;
     }
 
@@ -3436,24 +3544,48 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
         }
     }
 
-    // Pointlight shadow caches must be invalidated before the inventory path
-    // can return. A collectible item may leave the world by being transferred
-    // directly into the inventory, while its VobInfo is still registered here.
-    // OnVobRemovedFromWorld() only invalidates lights whose cached caster list
-    // contains this item, so unaffected pointlights remain untouched.
-    auto vobInfoIt = VobMap.find( vob );
-    VobInfo* vi = vobInfoIt != VobMap.end() ? vobInfoIt->second : nullptr;
-    auto skeletalVobInfoIt = SkeletalVobMap.find( vob );
-    SkeletalVobInfo* svi = skeletalVobInfoIt != SkeletalVobMap.end() ? skeletalVobInfoIt->second : nullptr;
+    if ( world ) {
+        const bool isInventoryVob = Inventory && Inventory->OnRemovedVob( vob, world );
+        const bool isNonMainWorld = LoadedWorldInfo && world != LoadedWorldInfo->MainWorld;
+        if ( isInventoryVob || isNonMainWorld ) {
+            auto vobInfoIt = VobMap.find( vob );
+            VobInfo* vi = vobInfoIt != VobMap.end() ? vobInfoIt->second : nullptr;
+            auto skeletalVobInfoIt = SkeletalVobMap.find( vob );
+            SkeletalVobInfo* svi = skeletalVobInfoIt != SkeletalVobMap.end() ? skeletalVobInfoIt->second : nullptr;
+            InvalidatePointLightShadowCaches( vi, svi );
+            UnlinkEffectVob( vob );
+            return;
+        }
+    }
+
+    UnlinkVob( vob );
+}
+
+void GothicAPI::UnlinkEffectVob( zCVob* vob ) {
+    auto pit = std::find( ParticleEffectVobs.begin(), ParticleEffectVobs.end(), vob );
+    if ( pit != ParticleEffectVobs.end() ) {
+        DestroyParticleEffect( *pit );
+        *pit = ParticleEffectVobs.back();
+        ParticleEffectVobs.pop_back();
+    }
+    auto dit = std::find( DecalVobs.begin(), DecalVobs.end(), vob );
+    if ( dit != DecalVobs.end() ) {
+        *dit = DecalVobs.back();
+        DecalVobs.pop_back();
+    }
+}
+
+void GothicAPI::InvalidatePointLightShadowCaches( VobInfo* vi, SkeletalVobInfo* svi ) {
+    if ( !vi && !svi ) {
+        return;
+    }
 
     for ( auto& vlit : VobLightMap ) {
-        if ( !vlit.second )
+        if ( !vlit.second || !vlit.second->LightShadowBuffers )
             continue;
-
-        if ( vi && vlit.second->LightShadowBuffers )
+        if ( vi )
             vlit.second->LightShadowBuffers->OnVobRemovedFromWorld( vi );
-
-        if ( svi && vlit.second->LightShadowBuffers )
+        if ( svi )
             vlit.second->LightShadowBuffers->OnVobRemovedFromWorld( svi );
     }
     for ( const auto& rendererLight : RendererPointLights ) {
@@ -3464,36 +3596,27 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
         if ( svi )
             rendererLight->LightShadowBuffers->OnVobRemovedFromWorld( svi );
     }
+}
 
-    // TODO: This is sometimes NULL
-    if ( world ) {
-        // Check if this was in some inventory
-        if ( Inventory && Inventory->OnRemovedVob( vob, world ) )
-            return; // Don't search in the other lists since it wont be in it anyways
+void GothicAPI::UnlinkVob( zCVob* vob ) {
+    if ( !vob )
+        return;
 
-        if ( LoadedWorldInfo && world != LoadedWorldInfo->MainWorld )
-            return; // *should* be already deleted from the inventory here. But watch out for dem leaks, dragons be here!
-    }
+    WaterDisplacementActors.erase( vob );
+    ActorWeatherStates.erase( vob );
+    FootprintActors.erase( vob );
+
+    auto vobInfoIt = VobMap.find( vob );
+    VobInfo* vi = vobInfoIt != VobMap.end() ? vobInfoIt->second : nullptr;
+    auto skeletalVobInfoIt = SkeletalVobMap.find( vob );
+    SkeletalVobInfo* svi = skeletalVobInfoIt != SkeletalVobMap.end() ? skeletalVobInfoIt->second : nullptr;
+
+    InvalidatePointLightShadowCaches( vi, svi );
 
     const bool reconfigureCityWindows = vi && vi->VisualInfo
         && IsSupportedCityWindowVisual( vi->VisualInfo->VisualName );
 
-    auto isLightVob = []( zCVob* candidate ) {
-        if ( !candidate )
-            return false;
-        for ( zCClassDef* classDef = reinterpret_cast<zCObject*>(candidate)->_GetClassDef();
-              classDef; classDef = classDef->baseClassDef ) {
-            const char* className = classDef->className.ToChar();
-            if ( className && strcmp( className, "zCVobLight" ) == 0 )
-                return true;
-        }
-        return false;
-    };
-
-    auto lightInfoIt = VobLightMap.end();
-    if ( isLightVob( vob ) ) {
-        lightInfoIt = VobLightMap.find( static_cast<zCVobLight*>(vob) );
-    }
+    auto lightInfoIt = VobLightMap.find( static_cast<zCVobLight*>(vob) );
     VobLightInfo* li = lightInfoIt != VobLightMap.end() ? lightInfoIt->second : nullptr;
 
     // Oil-lamp emission links are non-owning world pointers. Revoke every
@@ -3549,18 +3672,8 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world ) {
         }
     }
 
-    // Erase it from the particle-effect list
-    auto pit = std::find( ParticleEffectVobs.begin(), ParticleEffectVobs.end(), vob );
-    if ( pit != ParticleEffectVobs.end() ) {
-        DestroyParticleEffect( *pit );
-        *pit = ParticleEffectVobs.back();
-        ParticleEffectVobs.pop_back();
-    }
-    auto dit = std::find( DecalVobs.begin(), DecalVobs.end(), vob );
-    if ( dit != DecalVobs.end() ) {
-        *dit = DecalVobs.back();
-        DecalVobs.pop_back();
-    }
+    // Erase it from the particle-effect and decal lists
+    UnlinkEffectVob( vob );
 
     // Erase it from the list of lights. Do not use operator[] here: doing so
     // inserts a null light entry for every ordinary VOB and the next removal
@@ -4274,7 +4387,8 @@ void GothicAPI::DrawSkeletalMeshVob( SkeletalVobInfo* vi, float distance, bool u
                 XMFLOAT4X4 finalWorld;
                 XMStoreFloat4x4( &finalWorld, xmWorld * curTransform );
 
-                XMMATRIX prevTransform = XMLoadFloat4x4( &prevBoneTransforms[i] );
+                const XMFLOAT4X4& prevBone = (i < prevBoneTransforms.size()) ? prevBoneTransforms[i] : transforms[i];
+                XMMATRIX prevTransform = XMLoadFloat4x4( &prevBone );
                 auto prevWorldNode = prevWorldMatrix * prevTransform;
 
                 if ( !mvi->Visual ) {
@@ -4978,7 +5092,9 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
     if ( fx->GetVisualDied() ) {
         if ( zCVob* connectedVob = fx->GetConnectedVob() ) {
             // delete FX, it will be invalid after this call!
-            connectedVob->GetHomeWorld()->RemoveVob( connectedVob );
+            if ( zCWorld* homeWorld = connectedVob->GetHomeWorld() ) {
+                homeWorld->RemoveVob( connectedVob );
+            }
         }
     } else {
         zCParticleFX::GetStaticPFXList()->TouchPfx( fx );
@@ -10796,6 +10912,41 @@ void GothicAPI::AddFlash( zCFlash* flash, zCVob* vob ) {
 /** Remove zCFlash object */
 void GothicAPI::RemoveFlash( zCFlash* flash ) {
     FlashVisuals.erase( flash );
+}
+
+void GothicAPI::QueueVobRemoval( zCVob* vob ) {
+    if ( !vob || !vob->GetHomeWorld() ) {
+        return;
+    }
+    if ( std::find( PendingVobRemovals.begin(), PendingVobRemovals.end(), vob ) != PendingVobRemovals.end() ) {
+        return;
+    }
+    zCObject_AddRef( vob );
+    PendingVobRemovals.push_back( vob );
+}
+
+void GothicAPI::FlushPendingVobRemovals() {
+    if ( PendingVobRemovals.empty() ) {
+        return;
+    }
+
+    std::vector<zCVob*> pending;
+    pending.swap( PendingVobRemovals );
+    for ( zCVob* vob : pending ) {
+        if ( !vob ) {
+            continue;
+        }
+        if ( zCWorld* world = vob->GetHomeWorld() ) {
+            zCClassDef* worldClass = reinterpret_cast<zCObject*>(world)->_GetClassDef();
+            const bool isOCWorld = worldClass && strcmp( worldClass->className.ToChar(), "oCWorld" ) == 0;
+            if ( isOCWorld && LoadedWorldInfo && world == LoadedWorldInfo->MainWorld ) {
+                world->RemoveVobLikeEngine( vob );
+            } else {
+                world->RemoveVob( vob );
+            }
+        }
+        zCObject_Release( vob );
+    }
 }
 
 /** Add this frame thunder poly strip */

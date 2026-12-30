@@ -301,8 +301,8 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 	float3 wsPos = RI_CameraPosition + rayDir * viewDist;
 	float3 dPdx = ddx( wsPos );
 	float3 dPdy = ddy( wsPos );
-	float3 crossN = cross( dPdy, dPdx );
-	float surfUp = abs( crossN.y ) * rsqrt( max( dot( crossN, crossN ), 1.0e-8f ) );
+	float3 crossN = cross( dPdx, dPdy );
+	float surfUpSigned = crossN.y * rsqrt( max( dot( crossN, crossN ), 1.0e-8f ) );
 
 	// Exact per-pixel split waterline at the hardware near plane (NearClip = 1.0 in GothicAPI::GetProjectionMatrix)
 	// when the camera is inside the ocean wave transition band.
@@ -456,11 +456,12 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 			rayShadowVis = smoothstep( 0.0f, 1.0f, shadowAccum * 0.20f );
 		}
 
-		float underwaterRayDist = ( rayDir.y > 0.001f ) ? min( viewDist, camDepth / rayDir.y ) : viewDist;
-
-		// Physically coupled underwater caustics on upward-facing submerged seabed/rocks (never on water surface, sky, or shadows)
+		// Physically coupled underwater caustics on upward-facing submerged seabed/rocks (never on water underside, sky, or shadows)
+		float causticWaterY = ( UWO_Params.x > 0.5f ) ? UWO_WaveParams.w : RI_WaterSurfaceY;
+		float causticDepth = causticWaterY - wsPos.y;
+		float belowWaterMask = smoothstep( 2.0f, 18.0f, causticDepth );
 		float belowSurfaceFade = 1.0f - smoothstep( 0.02f, 0.14f, rayDir.y );
-		if ( !isSky && viewDist < 2800.0f && belowSurfaceFade > 0.01f )
+		if ( !isSky && viewDist < 2800.0f && belowSurfaceFade > 0.01f && belowWaterMask > 0.001f && surfUpSigned > -0.06f )
 		{
 			float surfaceShadowVis = 1.0f;
 			if ( numCascades >= 1 && SQ_ShadowStrength > 0.001f )
@@ -476,13 +477,14 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 
 			if ( surfaceShadowVis > 0.01f )
 			{
-				float2 sunProjXZ = wsPos.xz - activeLightDir.xz * ( max( effectiveWaterY - wsPos.y, 0.0f ) * 0.35f );
+				float2 sunProjXZ = wsPos.xz - activeLightDir.xz * ( max( causticDepth, 0.0f ) * 0.35f );
 				float causticWeb = EvaluateCausticWeb( sunProjXZ, RI_Time );
 
-				float causticUpMask = lerp( 0.45f, 1.0f, smoothstep( 0.25f, 0.80f, surfUp ) );
+				float downwardCut = smoothstep( -0.06f, 0.02f, surfUpSigned );
+				float causticUpMask = lerp( 0.45f, 1.0f, smoothstep( 0.25f, 0.80f, saturate( surfUpSigned ) ) ) * downwardCut;
 				float causticDistFade = smoothstep( 60.0f, 180.0f, viewDist ) * ( 1.0f - smoothstep( 1100.0f, 2800.0f, viewDist ) );
-				float causticDepthAtten = exp( -max( effectiveWaterY - wsPos.y, 0.0f ) * 0.00025f );
-				float causticStrength = causticWeb * causticUpMask * causticDistFade * causticDepthAtten * surfaceShadowVis * sunActive * belowSurfaceFade;
+				float causticDepthAtten = exp( -max( causticDepth, 0.0f ) * 0.00025f );
+				float causticStrength = causticWeb * causticUpMask * causticDistFade * causticDepthAtten * surfaceShadowVis * sunActive * belowSurfaceFade * belowWaterMask;
 
 				float3 causticTint = isLegacyWater
 					? float3( 0.72f, 0.96f, 0.88f )
@@ -512,12 +514,26 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 			float centerConeFade = smoothstep( 0.04f, 0.22f, fanLen );
 			float cosTheta = dot( rayDir, shaftDir );
 			float coneSpread = smoothstep( -0.35f, 0.85f, cosTheta );
-			float upwardCurtain = smoothstep( -0.45f, 0.12f, rayDir.y );
-			float surfacePathFade = 1.0f - smoothstep( 0.02f, 0.32f, rayDir.y );
-			upwardCurtain *= surfacePathFade;
-			float depthVisibility = smoothstep( 120.0f, 850.0f, underwaterRayDist );
-			float shallowVolumeScale = lerp( 0.35f, 1.0f, smoothstep( 10.0f, 140.0f, camDepth + max( -rayDir.y, 0.0f ) * 200.0f ) );
-			depthVisibility *= shallowVolumeScale;
+			// True 3D water-surface ceiling using the 9 m .. 22 m surface-exit distance:
+			// rays looking horizontally or downward (rayDir.y <= 0) always stay at 1.0 even
+			// right below the surface (never fading out near the waterline), while upward
+			// rays pull down early as they approach the surface exit so they never poke into air.
+			// Inside the narrow upper wave-crest band (rayCamDepth < 25 cm), blend smoothly
+			// over rayDir.y in [0.0, 0.03] to avoid a 1-px horizon discontinuity when Camera.y
+			// sits between mean sea level (UWO_WaveParams.w) and the local crest (effectiveWaterY).
+			float rayWaterY = ( UWO_Params.x > 0.5f ) ? min( effectiveWaterY, UWO_WaveParams.w ) : RI_WaterSurfaceY;
+			float rayCamDepth = max( rayWaterY - RI_CameraPosition.y, 0.0f );
+			float tSurfaceExit = ( rayDir.y > 1.0e-4f ) ? ( rayCamDepth / rayDir.y ) : 12000.0f;
+			float crestFadeWeight = 1.0f - smoothstep( 10.0f, 25.0f, rayCamDepth );
+			float crestAngleFade = ( rayDir.y > 0.0f ) ? ( 1.0f - smoothstep( 0.0f, 0.03f, rayDir.y ) ) : 1.0f;
+			float exitSurfaceBound = ( rayDir.y > 1.0e-4f )
+				? smoothstep( 900.0f, 2200.0f, tSurfaceExit )
+				: 1.0f;
+			float upperSurfaceBound = lerp( exitSurfaceBound, crestAngleFade, crestFadeWeight );
+			float shaftRayLength = lerp( min( viewDist, tSurfaceExit ), viewDist, crestFadeWeight );
+			float minDownSlope = lerp( -0.42f, -0.58f, smoothstep( 80.0f, 450.0f, rayCamDepth ) );
+			float upwardCurtain = smoothstep( minDownSlope, 0.08f, rayDir.y ) * upperSurfaceBound * ( 1.0f - upwardSkyExit );
+			float depthVisibility = smoothstep( 120.0f, 850.0f, shaftRayLength );
 
 			float sunsetTint = ( 1.0f - smoothstep( -0.02f, 0.28f, AC_LightPos.y ) ) * ( 1.0f - nightAmount );
 			float3 dayBeamTint = isLegacyWater

@@ -6,6 +6,8 @@
 #include "D3D11Texture.h"
 #include "BaseGraphicsEngine.h"
 
+#include <algorithm>
+#include <cmath>
 #include <ddraw.h>
 #include <d3d.h>
 
@@ -150,7 +152,9 @@ int __fastcall BinkPlayerPlayHandleEvents(DWORD BinkPlayer)
 float __fastcall BinkPlayerSetSoundVolume(DWORD BinkPlayer, DWORD _EDX, float volume)
 {
 	BinkVideo* video = *reinterpret_cast<BinkVideo**>(BinkPlayer + GothicMemoryLocations::zCBinkPlayer::Offset_VideoHandle);
-	video->videoVolume = std::min<float>(1.0f, std::max<float>(video->videoVolume, 0.0f));
+	if ( !video )
+		return 0;
+	video->videoVolume = std::isfinite( volume ) ? std::clamp( volume, 0.0f, 1.0f ) : video->videoVolume;
 	video->updateVolume = true;
 	return 1;
 }
@@ -269,6 +273,7 @@ int __fastcall BinkPlayerPlayFrame(DWORD BinkPlayer)
                     video->textureY->Init(INT2(vidWidth, vidHeight), D3D11Texture::ETextureFormat::TF_R8, 1, nullptr, "Video Texture Y");
                     video->textureU->Init(INT2(vidWidth / 2, vidHeight / 2), D3D11Texture::ETextureFormat::TF_R8, 1, nullptr, "Video Texture U");
                     video->textureV->Init(INT2(vidWidth / 2, vidHeight / 2), D3D11Texture::ETextureFormat::TF_R8, 1, nullptr, "Video Texture V");
+                    delete[] video->textureData;
                     video->textureData = new unsigned char[(vidWidth * vidHeight) + ((vidWidth / 2) * (vidHeight / 2)) * 2];
 
                     // Init textureData as black pixel yuv data
@@ -566,7 +571,9 @@ void RegisterBinkPlayerHooks()
 		BinkCopyToBuffer = reinterpret_cast<DWORD>(GetProcAddress(BinkWDLL, "_BinkCopyToBuffer@28"));
 		BinkSetFrameRate = reinterpret_cast<DWORD>(GetProcAddress(BinkWDLL, "_BinkSetFrameRate@8"));
 		BinkSetSimulate = reinterpret_cast<DWORD>(GetProcAddress(BinkWDLL, "_BinkSetSimulate@4"));
-	}
+	} else {
+        return;
+    }
     char* binkPlayerVtable[5];
 
     DWORD playHandleEvents = reinterpret_cast<DWORD>(&BinkPlayerPlayHandleEvents);

@@ -115,6 +115,7 @@ struct GothicMemoryLocations {
         static const unsigned int ReadInt = 0x00462390;
         static const unsigned int ReadBool = 0x00462160;
         static const unsigned int ReadDWORD = 0x004624F0;
+        static const unsigned int ReadReal = 0x00462650;
         static const unsigned int WriteString = 0x00461FD0;
         static const unsigned int Offset_CommandLine = 0x284;
     };
@@ -205,6 +206,8 @@ struct GothicMemoryLocations {
 
     struct zCSkyController_Outdoor {
         static const unsigned int OBJ_ActivezCSkyController = 0x0099AC8C;
+
+        static const unsigned int RenderSkyPre = 0x005EA850;
 
         static const unsigned int Offset_Sun = 0x5F4; // First of the two planets
         static const unsigned int Offset_MasterTime = 0x80;
@@ -343,9 +346,9 @@ struct GothicMemoryLocations {
         static const unsigned int GetParameter_Float = 0x007A0770;
         static const unsigned int GetParameter_String = 0x007A07B0;
         static const unsigned int SetReturn_Int = 0x007A0960;
-        static const unsigned int SetReturn_Float = 0x007A09D0;
+        static const unsigned int SetReturn_Float = 0x007A0980;
         static const unsigned int SetReturn_Instance = 0x007A09A0;
-        static const unsigned int SetReturn_String = 0x007A0980;
+        static const unsigned int SetReturn_String = 0x007A09D0;
     };
     
     struct zCMorphMesh {
@@ -570,6 +573,7 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_Lightmap = 0x1C;
 
         static const unsigned int GetLightStatAtPos = 0x005B9410;
+        static const unsigned int PrepareRendering = 0x005B79F0;
     };
 
     struct zSTRING {
@@ -577,6 +581,8 @@ struct GothicMemoryLocations {
         static const unsigned int ConstructorEmptyPtr = 0x00402AF0;
         static const unsigned int ConstructorCharPtr = 0x004010C0;
         static const unsigned int DestructorCharPtr = 0x00401160;
+        static const unsigned int OperatorAssignCharPtr = 0x004CFAF0;
+        static const unsigned int OperatorAssignString = 0x0059CEB0;
     };
 
     struct zCMaterial {
@@ -649,6 +655,7 @@ struct GothicMemoryLocations {
 
     struct zCWorld {
         static const unsigned int Render = 0x00621700;
+        static const unsigned int Destructor = 0x006200F0;
         static const unsigned int VobAddedToWorld = 0x00624830;
         static const unsigned int Call_Render_zCBspTreeRender = 0x00621830;
         static const unsigned int Offset_GlobalVobTree = 0x24;

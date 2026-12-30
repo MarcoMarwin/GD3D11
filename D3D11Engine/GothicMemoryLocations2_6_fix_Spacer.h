@@ -49,6 +49,7 @@ struct GothicMemoryLocations {
         static const unsigned int ReadInt = 0x0061C4F0;
         static const unsigned int ReadBool = 0x0061C2C0;
         static const unsigned int ReadDWORD = 0x0061C650;
+        static const unsigned int ReadReal = 0;
         static const unsigned int Offset_CommandLine = 0x284;
     };
 
@@ -97,6 +98,8 @@ struct GothicMemoryLocations {
 
     struct zCSkyController_Outdoor {
         static const unsigned int OBJ_ActivezCSkyController = 0x00B186AC;
+
+        static const unsigned int RenderSkyPre = 0;
 
         static const unsigned int Offset_Sun = 0x5F4; // First of the two planets
         static const unsigned int Offset_MasterTime = 0x80;
@@ -402,12 +405,15 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_PolyFlags = 0x31;
         static const unsigned int Offset_Material = 0x18;
         static const unsigned int Offset_Lightmap = 0x1C;
+        static const unsigned int PrepareRendering = 0;
     };
 
     struct zSTRING {
         static const unsigned int ToChar = 0x08;
         static const unsigned int ConstructorCharPtr = 0x004010C0;
         static const unsigned int DestructorCharPtr = 0x00401160;
+        static const unsigned int OperatorAssignCharPtr = 0;
+        static const unsigned int OperatorAssignString = 0;
     };
 
 
@@ -468,6 +474,7 @@ struct GothicMemoryLocations {
 
     struct zCWorld {
         static const unsigned int Render = 0x007AC5F0;
+        static const unsigned int Destructor = 0;
         static const unsigned int VobAddedToWorld = 0x007AF6C0;
         //static const unsigned int Call_Render_zCBspTreeRender = 0x00621830;
         static const unsigned int Offset_GlobalVobTree = 0x24;

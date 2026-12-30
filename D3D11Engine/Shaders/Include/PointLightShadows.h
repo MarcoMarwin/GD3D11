@@ -1241,7 +1241,7 @@ float3 PLS_ComputePointLightLighting(
     float specPower,
     float specMod )
 {
-    float3 specBare = pow( spec, specPower ) * specIntensity * lightColor * falloff;
+    float3 specBare = ( spec > 0.0f && ndl > 0.0f ? pow( spec, max( specPower, 1.0f ) ) : 0.0f ) * specIntensity * lightColor * falloff;
     float3 specColored = lerp( specBare, specBare * diffuseColor, specMod );
 
     // Hue-preserving peak clamp prevents bright amber torches from clipping red into yellow-white/pink.

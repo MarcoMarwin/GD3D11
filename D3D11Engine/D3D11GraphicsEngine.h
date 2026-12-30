@@ -554,6 +554,8 @@ public:
     /** Sky Reflection (Water & Sky, 100% Build 236 pure dynamic sky cubemap) */
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ReflectionCube;
     std::unique_ptr<RenderToTextureBuffer> DynamicSkyCubemap;
+    bool m_SkyCubemapWasActive = false;
+    void ClearDynamicSkyCubemap();
     void CreateDynamicSkyCubemapResources();
     void RenderDynamicSkyCubemap();
 

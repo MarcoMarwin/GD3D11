@@ -80,7 +80,12 @@ void ExtractSkeletal( zCModel* model, SkeletalMeshVisualInfo* info ) {
                 if ( !token.isCancelled() ) {
                     info->SoftSkinExtracted.store( true, std::memory_order_release );
                     info->Ready.store( true, std::memory_order_release );
+                } else {
+                    // Leave SoftSkinExtracted false so the next draw retries extraction instead of staying invisible forever.
+                    info->Ready.store( true, std::memory_order_release );
                 }
+            } else {
+                info->Ready.store( true, std::memory_order_release );
             }
 
             std::lock_guard<std::mutex> releaseLock( g_Mutex );

@@ -29,6 +29,19 @@ bool GInventory::OnRemovedVob( zCVob* vob, zCWorld* world ) {
     return false;
 }
 
+void GInventory::OnStaticVisualInfoDeleted( const BaseVisualInfo* info ) {
+    if ( !info ) {
+        return;
+    }
+    for ( auto it = InventoryVobs.begin(); it != InventoryVobs.end(); ) {
+        if ( it->second && it->second->VisualInfo == info ) {
+            it = InventoryVobs.erase( it );
+        } else {
+            ++it;
+        }
+    }
+}
+
 /** Draws the inventory for the given world */
 void GInventory::DrawInventory( zCWorld* world, zCCamera& camera ) {
     auto it = InventoryVobs.find( world );

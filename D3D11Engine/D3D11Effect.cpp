@@ -928,7 +928,16 @@ void D3D11Effect::UpdateActorRainExposure( D3D11GraphicsEngineBase* engine ) {
     }
 
     D3D11_MAPPED_SUBRESOURCE cbMapped = {};
-    if ( SUCCEEDED( context->Map( m_ActorExposureCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cbMapped ) ) ) {
+    if ( FAILED( context->Map( m_ActorExposureCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cbMapped ) ) ) {
+        m_ActorExposureParity ^= 1u;
+        return;
+    }
+    if ( !cbMapped.pData ) {
+        context->Unmap( m_ActorExposureCB.Get(), 0 );
+        m_ActorExposureParity ^= 1u;
+        return;
+    }
+    {
         struct ActorRainExposureCBData {
             XMFLOAT4X4 AE_RainViewProj;
             UINT AE_ActorCount;
@@ -995,33 +1004,43 @@ HRESULT LoadTextureArray( Microsoft::WRL::ComPtr<ID3D11Device1> pd3dDevice, Micr
 
     if ( !singleFilePath.empty() ) {
         auto file = zFILE_VDFS::Create( singleFilePath.c_str() );
-        if ( file->Exists() && file->Open( false ) == 0 ) {
-            auto size = file->Size();
-            std::vector<uint8_t> storage( size );
-            file->Read( storage.data(), size );
+        if ( file && file->Exists() && file->Open( false ) == 0 ) {
+            const long size = file->Size();
+            std::vector<uint8_t> storage;
+            long numRead = 0;
+            if ( size > 0 ) {
+                storage.resize( static_cast<size_t>(size) );
+                numRead = file->Read( storage.data(), size );
+            }
             file->Close();
 
-            Microsoft::WRL::ComPtr<ID3D11Resource> pRes;
-            hr = CreateDDSTextureFromMemoryEx(
-                pd3dDevice.Get(),
-                storage.data(),
-                size,
-                0,
-                D3D11_USAGE_DEFAULT,
-                D3D11_BIND_SHADER_RESOURCE,
-                0,
-                0,
-                DDS_LOADER_DEFAULT,
-                pRes.GetAddressOf(),
-                ppSRV
-            );
-            if ( SUCCEEDED( hr ) ) {
-                Microsoft::WRL::ComPtr<ID3D11Texture2D> pTexture;
-                hr = pRes.As( &pTexture );
+            if ( size > 0 && numRead == size ) {
+                Microsoft::WRL::ComPtr<ID3D11Resource> pRes;
+                hr = CreateDDSTextureFromMemoryEx(
+                    pd3dDevice.Get(),
+                    storage.data(),
+                    static_cast<size_t>(size),
+                    0,
+                    D3D11_USAGE_DEFAULT,
+                    D3D11_BIND_SHADER_RESOURCE,
+                    0,
+                    0,
+                    DDS_LOADER_DEFAULT,
+                    pRes.GetAddressOf(),
+                    ppSRV
+                );
                 if ( SUCCEEDED( hr ) ) {
-                    *ppTex2D = pTexture.Detach();
-                    LogInfo() << "Successfully loaded texture array from single VDFS file: " << singleFilePath;
-                    return S_OK;
+                    Microsoft::WRL::ComPtr<ID3D11Texture2D> pTexture;
+                    hr = pRes.As( &pTexture );
+                    if ( SUCCEEDED( hr ) ) {
+                        *ppTex2D = pTexture.Detach();
+                        LogInfo() << "Successfully loaded texture array from single VDFS file: " << singleFilePath;
+                        return S_OK;
+                    }
+                    if ( ppSRV && *ppSRV ) {
+                        (*ppSRV)->Release();
+                        *ppSRV = nullptr;
+                    }
                 }
             }
             LogWarn() << "Failed to load single packed DDS file from VDFS memory: " << singleFilePath << ", falling back to individual files...";
@@ -1031,37 +1050,62 @@ HRESULT LoadTextureArray( Microsoft::WRL::ComPtr<ID3D11Device1> pd3dDevice, Micr
     // Fallback: load individual files
     D3D11_TEXTURE2D_DESC desc = {};
     DXGI_FORMAT texFormat = DXGI_FORMAT_UNKNOWN;
+    UINT texWidth = 0;
+    UINT texHeight = 0;
+    UINT texMipLevels = 0;
     CHAR str[MAX_PATH];
 
     std::vector<uint8_t> storage{};
+    bool createdTextureArray = false;
+    auto cleanupPartialTexture = [&]() {
+        if ( createdTextureArray && *ppTex2D ) {
+            (*ppTex2D)->Release();
+            *ppTex2D = nullptr;
+        }
+    };
     for ( int i = 0; i < iNumTextures; i++ ) {
         sprintf( str, "%s%.4d.dds", sTexturePrefix, i );
 
         auto file = zFILE_VDFS::Create( str );
-        if ( !file->Exists() ) {
+        if ( !file || !file->Exists() ) {
             LogError() << "File does not exist: " << str;
+            cleanupPartialTexture();
             return E_FAIL;
         }
         auto retOpen = file->Open( false );
         if ( retOpen != 0 ) {
             LogError() << "Failed to open filepath: " << str;
+            cleanupPartialTexture();
             return E_FAIL;
         }
-        auto size = file->Size();
-
-        if ( storage.size() < size ) {
-            storage.resize( size*2 );
+        const long size = file->Size();
+        if ( size <= 0 ) {
+            file->Close();
+            LogError() << "Invalid file size (" << size << ") for: " << str;
+            cleanupPartialTexture();
+            return E_FAIL;
         }
-        auto numRead = file->Read( storage.data(), size );
-        auto retClose = file->Close();
+
+        const size_t fileSize = static_cast<size_t>(size);
+        if ( storage.size() < fileSize ) {
+            storage.resize( fileSize );
+        }
+        const long numRead = file->Read( storage.data(), size );
+        file->Close();
+        if ( numRead != size ) {
+            LogError() << "Short read (" << numRead << "/" << size << ") for: " << str;
+            cleanupPartialTexture();
+            return E_FAIL;
+        }
 
         Microsoft::WRL::ComPtr<ID3D11Resource> pRes;
-        LE( CreateDDSTextureFromMemoryEx( pd3dDevice.Get(), storage.data(), size, 0, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_WRITE, 0, DDS_LOADER_DEFAULT, pRes.GetAddressOf(), nullptr));
+        LE( CreateDDSTextureFromMemoryEx( pd3dDevice.Get(), storage.data(), fileSize, 0, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_WRITE, 0, DDS_LOADER_DEFAULT, pRes.GetAddressOf(), nullptr));
         if ( pRes.Get() ) {
             Microsoft::WRL::ComPtr<ID3D11Texture2D> pTemp;
             pRes.As( &pTemp );
             if ( !pTemp.Get() ) {
                 LogError() << "Could not get ID3D11Texture2D!";
+                cleanupPartialTexture();
                 return E_FAIL;
             }
             pTemp->GetDesc( &desc );
@@ -1072,6 +1116,9 @@ HRESULT LoadTextureArray( Microsoft::WRL::ComPtr<ID3D11Device1> pd3dDevice, Micr
                 } else {
                     return E_FAIL;
                 }
+                texWidth = desc.Width;
+                texHeight = desc.Height;
+                texMipLevels = desc.MipLevels;
 
                 desc.Usage = D3D11_USAGE_DEFAULT;
                 desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1080,14 +1127,19 @@ HRESULT LoadTextureArray( Microsoft::WRL::ComPtr<ID3D11Device1> pd3dDevice, Micr
                 LE( pd3dDevice->CreateTexture2D( &desc, nullptr, ppTex2D ) );
                 if ( !(*ppTex2D) )
                     return E_FAIL;
+                createdTextureArray = true;
             }
 
-            if ( texFormat != desc.Format )
+            if ( desc.Format != texFormat || desc.Width != texWidth
+                || desc.Height != texHeight || desc.MipLevels != texMipLevels ) {
+                LogError() << "Texture array slice mismatch at: " << str;
+                cleanupPartialTexture();
                 return E_FAIL;
+            }
 
-            for ( UINT iMip = 0; iMip < desc.MipLevels; iMip++ ) {
+            for ( UINT iMip = 0; iMip < texMipLevels; iMip++ ) {
                 context->CopySubresourceRegion( (*ppTex2D),
-                    D3D11CalcSubresource( iMip, i, desc.MipLevels ),
+                    D3D11CalcSubresource( iMip, i, texMipLevels ),
                     0,
                     0,
                     0,
@@ -1099,16 +1151,22 @@ HRESULT LoadTextureArray( Microsoft::WRL::ComPtr<ID3D11Device1> pd3dDevice, Micr
             pRes.Reset();
             pTemp.Reset();
         } else {
+            cleanupPartialTexture();
             return E_FAIL;
         }
     }
 
     D3D11_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
-    SRVDesc.Format = desc.Format;
+    SRVDesc.Format = texFormat;
     SRVDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-    SRVDesc.Texture2DArray.MipLevels = desc.MipLevels;
+    SRVDesc.Texture2DArray.MipLevels = texMipLevels;
     SRVDesc.Texture2DArray.ArraySize = iNumTextures;
-    LE( pd3dDevice->CreateShaderResourceView( *ppTex2D, &SRVDesc, ppSRV ) );
+    HRESULT srvHr = pd3dDevice->CreateShaderResourceView( *ppTex2D, &SRVDesc, ppSRV );
+    if ( FAILED( srvHr ) ) {
+        LE( srvHr );
+        cleanupPartialTexture();
+        return srvHr;
+    }
 
-    return hr;
+    return S_OK;
 }

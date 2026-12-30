@@ -143,6 +143,10 @@ XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResour
 	engine->GetContext()->OMGetRenderTargets( 1, oldRTV.GetAddressOf(), oldDSV.GetAddressOf() );
 
 	RenderToTextureBuffer* lum = CalcLuminance( backbuffer );
+	if ( !lum ) {
+		engine->GetContext()->OMSetRenderTargets( 1, oldRTV.GetAddressOf(), oldDSV.Get() );
+		return XR_FAILED;
+	}
 
 	const float bloomStrength = Engine::GAPI->GetRendererState().RendererSettings.BloomStrength;
 	TextureHandle bloomBuffer;
@@ -156,8 +160,8 @@ XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResour
 				engine->GetBackBufferFormat(),
 				static_cast<DXGI_USAGE>(D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)
 			} );
-			if ( bloomBuffer ) {
-				CreateBloom( lum, bloomBuffer.get(), backbuffer, resolvedTargetRes );
+			if ( bloomBuffer && !CreateBloom( lum, bloomBuffer.get(), backbuffer, resolvedTargetRes ) ) {
+				bloomBuffer.reset();
 			}
 		}
 	}
@@ -204,6 +208,11 @@ XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResour
     hcb.HDR_BloomStrength = bloomBuffer ? bloomStrength : 0.0f;
     hps->GetBuffer( "HDR_Settings" ).Update( &hcb ).Bind();
     BindLPMConstants( hps.get() );
+
+    // Ensure linear clamp sampling for scene & bloom so screen edges do not wrap-bleed
+    // when preceding passes (e.g. non-FSR3 scaling) leave a WRAP sampler bound on s0.
+    ID3D11SamplerState* clampSampler = engine->GetClampSamplerState();
+    engine->GetContext()->PSSetSamplers( 0, 1, &clampSampler );
 
     FxRenderer->CopyTextureToRTV( sceneSRV, output, resolvedTargetRes, true );
 
@@ -349,7 +358,7 @@ TextureHandle D3D11PFX_HDR::CreateBloomCompute( ID3D11ShaderResourceView* backbu
 }
 
 /** Builds a multi-resolution bloom pyramid and leaves the result in bloomTempBuffer. */
-void D3D11PFX_HDR::CreateBloom( RenderToTextureBuffer* lum,
+bool D3D11PFX_HDR::CreateBloom( RenderToTextureBuffer* lum,
                                 RenderToTextureBuffer* bloomTempBuffer,
                                 ID3D11ShaderResourceView* backbuffer,
                                 INT2 targetResolution ) {
@@ -385,10 +394,17 @@ void D3D11PFX_HDR::CreateBloom( RenderToTextureBuffer* lum,
     auto level2Temp = acquireBloomBuffer( ds16Res );
     auto level1Combined = acquireBloomBuffer( ds8Res );
     auto finalCombined = acquireBloomBuffer( ds4Res );
+    if ( !bloomTempBuffer || !level0Temp || !level1 || !level1Temp
+        || !level2 || !level2Temp || !level1Combined || !finalCombined ) {
+        return false;
+    }
 
-    engine->GetShaderManager().GetVShader( VShaderID::VS_PFX )->Apply();
-
+    auto vsPfx = engine->GetShaderManager().GetVShader( VShaderID::VS_PFX );
     auto tonemapPS = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_Tonemap );
+    if ( !vsPfx || !tonemapPS ) {
+        return false;
+    }
+    vsPfx->Apply();
     tonemapPS->Apply();
 
     HDRSettingsConstantBuffer hcb = {};
@@ -403,6 +419,9 @@ void D3D11PFX_HDR::CreateBloom( RenderToTextureBuffer* lum,
     auto simplePS = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_Simple );
     auto gaussPS = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_GaussBlur );
     auto combinePS = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_BloomCombine );
+    if ( !simplePS || !gaussPS || !combinePS ) {
+        return false;
+    }
 
     auto blurInto = [&]( RenderToTextureBuffer* input, RenderToTextureBuffer* output, RenderToTextureBuffer* scratch, const INT2& resolution, float blurSize ) {
         gaussPS->Apply();
@@ -451,6 +470,7 @@ void D3D11PFX_HDR::CreateBloom( RenderToTextureBuffer* lum,
 
     ID3D11ShaderResourceView* nullSrvs[3] = {};
     context->PSSetShaderResources( 0, 3, nullSrvs );
+    return true;
 }
 
 /** Calcualtes the luminance */

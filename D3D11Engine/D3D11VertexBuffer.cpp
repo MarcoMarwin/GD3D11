@@ -308,6 +308,15 @@ Microsoft::WRL::ComPtr <ID3D11Buffer>& D3D11VertexBuffer::GetVertexBuffer() {
     return VertexBuffer;
 }
 
+static bool IndicesWithinRange( const VERTEX_INDEX* indices, unsigned int numIndices, unsigned int numVertices ) {
+    for ( unsigned int i = 0; i < numIndices; ++i ) {
+        if ( indices[i] >= numVertices ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** Optimizes the given set of vertices */
 XRESULT D3D11VertexBuffer::OptimizeVertices( VERTEX_INDEX* indices, byte* vertices, unsigned int numIndices, unsigned int numVertices, unsigned int stride, std::vector<VERTEX_INDEX>* outShadowIndices ) {
     if ( !indices || !vertices || numIndices == 0 || numVertices == 0 || stride == 0 ) {
@@ -328,6 +337,14 @@ XRESULT D3D11VertexBuffer::OptimizeVertices( VERTEX_INDEX* indices, byte* vertic
     const unsigned int maxVertexIndex = static_cast<unsigned int>(std::numeric_limits<VERTEX_INDEX>::max());
     if ( numVertices > maxVertexIndex + 1 ) {
         LogError() << "OptimizeVertices: numVertices exceeds VERTEX_INDEX range";
+        return XR_FAILED;
+    }
+
+    if ( !IndicesWithinRange( indices, numIndices, numVertices ) ) {
+        LogError() << "OptimizeVertices: index out of vertex range";
+        if ( outShadowIndices ) {
+            outShadowIndices->clear();
+        }
         return XR_FAILED;
     }
 
@@ -390,6 +407,11 @@ XRESULT D3D11VertexBuffer::GenerateShadowIndices( const VERTEX_INDEX* indices, c
         return XR_SUCCESS;
     }
 
+    if ( !IndicesWithinRange( indices, numIndices, numVertices ) ) {
+        LogError() << "GenerateShadowIndices: index out of vertex range";
+        return XR_FAILED;
+    }
+
     std::vector<unsigned int> indexData;
     ConvertIndicesToUInt32( indices, numIndices, indexData );
 
@@ -429,6 +451,11 @@ XRESULT D3D11VertexBuffer::OptimizeFaces( VERTEX_INDEX* indices, byte* vertices,
     const unsigned int maxVertexIndex = static_cast<unsigned int>(std::numeric_limits<VERTEX_INDEX>::max());
     if ( numVertices > maxVertexIndex + 1 ) {
         LogError() << "OptimizeFaces: numVertices exceeds VERTEX_INDEX range";
+        return XR_FAILED;
+    }
+
+    if ( !IndicesWithinRange( indices, numIndices, numVertices ) ) {
+        LogError() << "OptimizeFaces: index out of vertex range";
         return XR_FAILED;
     }
 

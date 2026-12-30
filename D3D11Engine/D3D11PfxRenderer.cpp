@@ -278,8 +278,10 @@ XRESULT D3D11PfxRenderer::RenderWetGroundSSR( ID3D11RenderTargetView* outputRTV,
     XMMATRIX view = Engine::GAPI->GetViewMatrixXM();
     XMStoreFloat4x4( &cb.WG_InvView, XMMatrixInverse( nullptr, view ) );
     XMStoreFloat4x4( &cb.WG_ViewProj, XMLoadFloat4x4( &projection ) * view );
-    auto& rainCamera = engine->Effects->GetRainShadowmapCameraRepl();
-    XMStoreFloat4x4( &cb.WG_RainViewProj, XMLoadFloat4x4( &rainCamera.ProjectionReplacement ) * XMLoadFloat4x4( &rainCamera.ViewReplacement ) );
+    if ( engine->Effects ) {
+        auto& rainCamera = engine->Effects->GetRainShadowmapCameraRepl();
+        XMStoreFloat4x4( &cb.WG_RainViewProj, XMLoadFloat4x4( &rainCamera.ProjectionReplacement ) * XMLoadFloat4x4( &rainCamera.ViewReplacement ) );
+    }
     cb.WG_CameraPosition = Engine::GAPI->GetCameraPosition();
     cb.WG_Wetness = Engine::GAPI->GetSceneWetness();
     const INT2 resolution = engine->GetResolution();
@@ -382,8 +384,8 @@ XRESULT D3D11PfxRenderer::RenderWetGroundSSR( ID3D11RenderTargetView* outputRTV,
         context->OMSetBlendState( previousBlendState.Get(), previousBlendFactor, previousSampleMask );
     }
 
-    ID3D11ShaderResourceView* nullResources[10] = {};
-    context->PSSetShaderResources( 0, 10, nullResources );
+    ID3D11ShaderResourceView* nullResources[11] = {};
+    context->PSSetShaderResources( 0, 11, nullResources );
     ID3D11ShaderResourceView* restoredSkyCubeResource = previousSkyCubeResource.Get();
     context->PSSetShaderResources(9, 1, &restoredSkyCubeResource);
     ID3D11SamplerState* restoredSamplers[3] = { previousSampler0.Get(), previousSampler1.Get(), previousSampler2.Get() };
@@ -1177,7 +1179,7 @@ TextureHandle D3D11PfxRenderer::GetTempBufferDS4()
     DXGI_FORMAT bbufferFormat = engine->GetBackBufferFormat(); // actually intermediate backbuffer format -> HDRBackbuffer
     auto res = engine->GetResolution();
 
-    return m_texturePool->Acquire( TexturePool::Description{ res.x / 4, res.y / 4, bbufferFormat } );
+    return m_texturePool->Acquire( TexturePool::Description{ std::max( 1, res.x / 4 ), std::max( 1, res.y / 4 ), bbufferFormat } );
 }
 
 void D3D11PfxRenderer::ResetXeGTAOHistory()

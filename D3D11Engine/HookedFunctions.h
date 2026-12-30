@@ -34,7 +34,7 @@ typedef void( __thiscall* zCWorldGenerateStaticWorldLighting )(void*, int&, void
 typedef void( __thiscall* oCNPCEnable )(void*, XMFLOAT3&);
 typedef void( __thiscall* zCSkyControler_Outdoor_ProcessRainFX )(void*);
 typedef void( __thiscall* zCBspTreeAddVob )(void*, zCVob*);
-typedef void( __thiscall* zCWorldLoadWorld )(void*, const zSTRING& fileName, const int loadMode);
+typedef int( __thiscall* zCWorldLoadWorld )(void*, const zSTRING& fileName, const int loadMode);
 typedef void( __thiscall* oCGameEnterWorld )(void*, oCNPC* playerVob, int changePlayerPos, const zSTRING& startpoint);
 #if defined(BUILD_GOTHIC_2_6_fix) || (defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F))
 typedef void( __thiscall* oCGameDefineExternals_Ulfi )(void*, zCParser* parser);
@@ -59,12 +59,13 @@ typedef void( __thiscall* zCRnd_D3D_DrawPolySimple )(void*, zCTexture*, void*, i
 typedef int( __thiscall* zCOptionReadInt )(void*, zSTRING const&, char const*, int);
 typedef int( __thiscall* zCOptionReadBool )(void*, zSTRING const&, char const*, int);
 typedef unsigned long( __thiscall* zCOptionReadDWORD )(void*, zSTRING const&, char const*, unsigned long);
+typedef float( __thiscall* zCOptionReadReal )(void*, zSTRING const&, char const*, float);
 typedef void( __thiscall* zCViewBlitText )(void*);
 typedef void( __thiscall* zCViewPrint )(void*, int, int, const zSTRING&);
 typedef int( __thiscall* CGameManagerExitGame )(void*);
 typedef void( __thiscall* CGameManagerDone )(void*);
 typedef const zSTRING* (__thiscall* zCVisualGetFileExtension)(void*, int);
-typedef void( __thiscall* zCWorldDisposeVobs )(void*, zCTree<zCVob>*);
+typedef int( __thiscall* zCWorldDisposeVobs )(void*, zCTree<zCVob>*);
 typedef void( __thiscall* oCSpawnManagerSpawnNpc )(void*, oCNPC*, const XMFLOAT3&, float);
 typedef int( __thiscall* oCSpawnManagerCheckRemoveNpc )(void*, oCNPC*);
 typedef void( __thiscall* oCSpawnManagerCheckInsertNpc )(void*);
@@ -101,6 +102,7 @@ typedef void( __thiscall* zCCamera__Activate )(void*);
 typedef void( __thiscall* zCCamera__UpdateViewport )(void*);
 
 typedef void( __thiscall* zCSkyControler_ClearBackground )(void*, zColor);
+typedef void( __thiscall* zCSkyControler_Outdoor_RenderSkyPre )(void*);
 
 struct zTRndSurfaceDesc;
 
@@ -137,6 +139,7 @@ struct HookedFunctionInfo {
 #endif
     zCBspTreeAddVob original_zCBspTreeAddVob = reinterpret_cast<zCBspTreeAddVob>(GothicMemoryLocations::zCBspTree::AddVob);
     zCWorldLoadWorld original_zCWorldLoadWorld = reinterpret_cast<zCWorldLoadWorld>(GothicMemoryLocations::zCWorld::LoadWorld);
+    GenericDestructor original_zCWorldDestructor = reinterpret_cast<GenericDestructor>(GothicMemoryLocations::zCWorld::Destructor);
     oCGameEnterWorld original_oCGameEnterWorld = reinterpret_cast<oCGameEnterWorld>(GothicMemoryLocations::oCGame::EnterWorld);
 #if (defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)) || (defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F))
     oCGameDefineExternals_Ulfi original_oCGameDefineExternals_Ulfi = reinterpret_cast<oCGameDefineExternals_Ulfi>(GothicMemoryLocations::oCGame::DefineExternals_Ulfi);
@@ -160,6 +163,7 @@ struct HookedFunctionInfo {
     zCOptionReadInt original_zCOptionReadInt = reinterpret_cast<zCOptionReadInt>(GothicMemoryLocations::zCOption::ReadInt);
     zCOptionReadBool original_zCOptionReadBool = reinterpret_cast<zCOptionReadBool>(GothicMemoryLocations::zCOption::ReadBool);
     zCOptionReadDWORD original_zCOptionReadDWORD = reinterpret_cast<zCOptionReadDWORD>(GothicMemoryLocations::zCOption::ReadDWORD);
+    zCOptionReadReal original_zCOptionReadReal = reinterpret_cast<zCOptionReadReal>(GothicMemoryLocations::zCOption::ReadReal);
 #if ((defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F)) || defined(BUILD_GOTHIC_2_6_fix)) && !defined(BUILD_SPACER)
     zCViewBlitText original_zCViewBlit = reinterpret_cast<zCViewBlitText>(GothicMemoryLocations::zCView::Blit);
     zCViewBlitText original_zCViewBlitText = reinterpret_cast<zCViewBlitText>(GothicMemoryLocations::zCView::BlitText);
@@ -210,6 +214,7 @@ struct HookedFunctionInfo {
 #endif
     zCInput_Win32__GetKey original_zCInput_Win32__GetKey = reinterpret_cast<zCInput_Win32__GetKey>(GothicMemoryLocations::zCInput_Win32::GetKey);
     zCSkyControler_ClearBackground original_zCSkyControler_ClearBackground = reinterpret_cast<zCSkyControler_ClearBackground>(GothicMemoryLocations::zCSkyController::ClearBackground);
+    zCSkyControler_Outdoor_RenderSkyPre original_zCSkyControler_Outdoor_RenderSkyPre = reinterpret_cast<zCSkyControler_Outdoor_RenderSkyPre>(GothicMemoryLocations::zCSkyController_Outdoor::RenderSkyPre);
     zCSkyControler_Outdoor_ProcessRainFX original_zCSkyControler_Outdoor_ProcessRainFX = reinterpret_cast<zCSkyControler_Outdoor_ProcessRainFX>(GothicMemoryLocations::zCSkyController_Outdoor::ProcessRainFX);
     //zCModelPrototypeLoadModelASC original_zCModelPrototypeLoadModelASC = reinterpret_cast<zCModelPrototypeLoadModelASC>(GothicMemoryLocations::zCModelPrototype::LoadModelASC);
     //zCModelPrototypeReadMeshAndTreeMSB original_zCModelPrototypeReadMeshAndTreeMSB = reinterpret_cast<zCModelPrototypeReadMeshAndTreeMSB>(GothicMemoryLocations::zCModelPrototype::ReadMeshAndTreeMSB);

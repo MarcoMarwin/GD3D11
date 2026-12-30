@@ -1255,12 +1255,15 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     [branch] if (fieldOn)
     {
         coast = WaterReadShore(Input.vWorldPosition.xz);
-        surf = WaterSurfAt(coast, Input.vWorldPosition.xz, RI_Time, isOcean);
-        float swellDistanceFade = 1.0f - smoothstep(4500.0f, 9500.0f, waterViewDistance);
-        float flatness = smoothstep(0.64278761f, 0.77714596f, abs(normalize(Input.vNormalWS).y));
-        swell = float3(-surf.swellSlope.x, 0.0f, -surf.swellSlope.y) * (flatness * swellDistanceFade);
-        wf = normalize(wf / max(wf.y, 0.2f) + swell);
-        ws = normalize(ws / max(ws.y, 0.2f) + swell);
+        [branch] if (isOcean && WM_AnimateWater > 0.5f)
+        {
+            surf = WaterSurfAt(coast, Input.vWorldPosition.xz, RI_Time, true);
+            float swellDistanceFade = 1.0f - smoothstep(4500.0f, 9500.0f, waterViewDistance);
+            float flatness = smoothstep(0.64278761f, 0.77714596f, abs(normalize(Input.vNormalWS).y));
+            swell = float3(-surf.swellSlope.x, 0.0f, -surf.swellSlope.y) * (flatness * swellDistanceFade);
+            wf = normalize(wf / max(wf.y, 0.2f) + swell);
+            ws = normalize(ws / max(ws.y, 0.2f) + swell);
+        }
     }
     // Compute world-space pixel footprint outside dynamic branch so grazing angles pick proper mips.
     float2 oceanFootprintXZ = abs(ddx(Input.vWorldPosition.xz)) + abs(ddy(Input.vWorldPosition.xz));
@@ -1296,7 +1299,7 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     }
     else
     {
-        [branch] if (WM_AnimateWater > 0.5f && OI_Ready > 0.5f && steepWaterSsrFactor > 0.5f)
+        [branch] if (OI_Ready > 0.5f && steepWaterSsrFactor > 0.5f)
         {
             float flatness = smoothstep(0.64278761f, 0.77714596f, waterGeometryUp);
             float lakeShoreWeight = fieldOn
@@ -2118,12 +2121,18 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         legacyScene = lerp(legacyScene, legacyVolume, legacyVolumeInfluence);
         float3 legacySceneClean = TX_Scene.Sample(SS_Clamp, lerp(legacyDistUV, screenUV, pow(1.0f - legacyShallowDepth, 20.0f))).rgb;
 
-        // Harmonize waterfall diffuse color with surrounding legacy river water (subtle tint without heavy green cast):
+        // Harmonize original waterfall diffuse color: mildly desaturate its olive-green cast
+        // toward clean neutral-cool water and keep daylight/night brightness balanced.
         float3 riverScatter = float3(legacyScatter.r, legacyScatter.g * 0.82f, legacyScatter.b * 1.05f);
         float3 riverWaterNorm = riverScatter * rsqrt(max(dot(riverScatter, riverScatter), 1e-6f));
         float3 riverWaterTone = lerp(float3(1.0f, 1.0f, 1.0f), riverWaterNorm * 1.15f, 0.50f);
         float3 tintedWaterfallDiffuse = lerp(legacyDiffuse, legacyDiffuse * riverWaterTone, 0.16f);
-        legacyDiffuse = lerp(legacyDiffuse, tintedWaterfallDiffuse, waterfallSurfaceMask);
+        float wfOrigLuma = dot(tintedWaterfallDiffuse, WATER_LUMA_WEIGHTS);
+        float wfDayBright = lerp(0.86f, 1.10f, saturate(AC_LightPos.y * 2.0f + 0.15f) * saturate(AC_SunVisibility));
+        float3 wfNightTint = lerp(float3(1.0f, 1.0f, 1.0f), float3(0.78f, 0.86f, 1.02f), nightAmount);
+        float3 cleanWaterfallDiffuse = lerp(wfOrigLuma.xxx * float3(0.96f, 0.99f, 1.03f), tintedWaterfallDiffuse, 0.55f)
+            * wfDayBright * wfNightTint;
+        legacyDiffuse = lerp(legacyDiffuse, cleanWaterfallDiffuse, waterfallSurfaceMask);
         float waterfallSnow = saturate(AC_SnowWeight);
         float waterfallOvercast = smoothstep(0.0f, 1.0f, saturate(max(max(rainAmount, waterfallSnow), GetRainCloudTransitionWeight())));
         float waterfallDiffuseLuma = dot(legacyDiffuse, WATER_LUMA_WEIGHTS);
@@ -2395,6 +2404,9 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         maskOut = lerp(0.25f, 1.0f, step(0.5f, WM_DisableRainEffects));
     }
 
+    // Track ocean foam/aeration coverage so FSR3 flushes history on moving surf crests.
+    float foamReactive = 0.0f;
+
     // Procedural shore foam (Brandungsschaum), coupled directly to Animate Water and Ocean Water
     [branch] if (WM_AnimateWater > 0.5f && WM_IsOceanWater > 0.5f)
     {
@@ -2470,10 +2482,13 @@ PS_OUTPUT PSMain(PS_INPUT Input)
                 float shoreEdgeFade = (fieldOn ? smoothstep(0.0f, 35.0f, coast.distance) : 1.0f) * meshCutProtection;
 
                 // Water churned up behind the bores turns milky before any foam sits on it
+                float appliedAeration = aeration * 0.32f * foamFade * shoreEdgeFade;
+                float appliedFoam = foam.opacity * foamFade * shoreEdgeFade;
+                foamReactive = saturate(appliedFoam * 1.15f + appliedAeration * 0.85f);
                 float3 milky = lerp(finalColor, foamLight * lerp(1.0f, waterHue, 0.5f) * 0.8f, 0.5f);
-                finalColor = lerp(finalColor, milky, aeration * 0.32f * foamFade * shoreEdgeFade);
+                finalColor = lerp(finalColor, milky, appliedAeration);
                 finalColor *= 1.0f - foam.rim * 0.14f * foamFade * shoreEdgeFade;
-                finalColor = lerp(finalColor, foamColor, foam.opacity * foamFade * shoreEdgeFade);
+                finalColor = lerp(finalColor, foamColor, appliedFoam);
             }
         }
     }
@@ -2493,7 +2508,12 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     finalColor = lerp(finalColor, sceneClean, foregroundObjectMask);
     o.color = float4(max(finalColor, 0), 1);
     o.waterMask = maskOut * (1.0f - foregroundObjectMask);
-    o.fsr3ReactiveMask = max(0.14f, actorWakeMask * 0.72f)
+    // Raise FSR3 reactivity on animated water so moving waves, reflections, and surf foam
+    // do not ghost at low upscaling presets (especially Ultra Performance).
+    float baseWaterReactive = (waterfallSurfaceMask > 0.5f)
+        ? 0.45f
+        : ((WM_IsOceanWater > 0.5f) ? lerp(0.45f, 0.85f, foamReactive) : 0.28f);
+    o.fsr3ReactiveMask = max(baseWaterReactive, actorWakeMask * 0.72f)
         * (1.0f - foregroundObjectMask);
     return o;
 }

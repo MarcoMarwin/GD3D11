@@ -570,8 +570,6 @@ void D3D11ShadowMap::Init( Microsoft::WRL::ComPtr<ID3D11Device1>& device, Micros
     // Dummy cube RT used for fallback to satisfy pixel shader runs that expect a RTV bound
     m_dummyCubeRT = std::make_unique<RenderToTextureBuffer>( m_device.Get(), 16, 16, DXGI_FORMAT_ENGINE_DEFAULT, nullptr, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, 1, 6 );
 
-    EnsureShadowMapBackend( s );
-
     for ( int i = 0; i < MAX_CSM_CASCADES; ++i ) {
         m_RenderQueues[i] = std::make_unique<D3D11RenderQueue>( device.Get(), context.Get() );
     }
@@ -930,9 +928,9 @@ XRESULT D3D11ShadowMap::PrepareRender()
 
         XMFLOAT3 currentShadowCameraPosition;
         XMStoreFloat3( &currentShadowCameraPosition, cameraPositionXm );
-        const XMMATRIX inverseView = XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() );
+        const XMMATRIX inverseViewT = XMMatrixTranspose( XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() ) );
         XMFLOAT3 currentShadowCameraForward;
-        XMStoreFloat3( &currentShadowCameraForward, XMVector3Normalize( inverseView.r[2] ) );
+        XMStoreFloat3( &currentShadowCameraForward, XMVector3Normalize( inverseViewT.r[2] ) );
 
         bool forceCascadeUpdateForViewChange = !s_hasPreviousShadowCamera;
         if ( s_hasPreviousShadowCamera ) {
@@ -1271,6 +1269,20 @@ XRESULT D3D11ShadowMap::DrawPointlightShadows( std::vector<VobLightInfo*>& light
     const uint64_t grassDetailsGeneration = UpdateGrassDetailsShadowGeneration();
     const bool grassDetailsChanged = m_PointlightGrassDetailsGeneration != grassDetailsGeneration;
     if ( settings.EnablePointlightShadows <= 0 ) {
+        auto releaseAllTiled = []( VobLightInfo* info ) {
+            if ( !info || !info->LightShadowBuffers )
+                return;
+            if ( D3D11PointLight* pl = dynamic_cast<D3D11PointLight*>(info->LightShadowBuffers.get()) ) {
+                pl->ClearTiledSlot();
+                pl->ReleaseShadowMap();
+            }
+        };
+        for ( auto& it : Engine::GAPI->VobLightMap ) {
+            releaseAllTiled( it.second );
+        }
+        for ( const auto& rendererLight : Engine::GAPI->GetRendererPointLights() ) {
+            releaseAllTiled( rendererLight.get() );
+        }
         return XR_SUCCESS;
     }
     m_PointlightGrassDetailsGeneration = grassDetailsGeneration;
@@ -1767,12 +1779,15 @@ XRESULT D3D11ShadowMap::DrawLighting(
     ID3D11ShaderResourceView* nullRainExclusionMask = nullptr;
     m_context->PSSetShaderResources( 9, 1, &nullRainExclusionMask );
 
+    ID3D11ShaderResourceView* nullDepthSrv = nullptr;
+    m_context->PSSetShaderResources( 2, 1, &nullDepthSrv );
     graphicsEngine->SetDefaultStates();
     m_context->OMSetRenderTargets( 1, graphicsEngine->GetHDRBackBuffer().GetRenderTargetView().GetAddressOf(),
         graphicsEngine->GetDepthBuffer()->GetDepthStencilView().Get() );
 
     DrawPointlightLights(lights, color, normals, specular, depthSRV);
 
+    m_context->PSSetShaderResources( 2, 1, &nullDepthSrv );
     m_context->OMSetRenderTargets( 1, graphicsEngine->GetHDRBackBuffer().GetRenderTargetView().GetAddressOf(),
         graphicsEngine->GetDepthBuffer()->GetDepthStencilView().Get() );
 
@@ -2318,6 +2333,4 @@ void XM_CALLCONV D3D11ShadowMap::RenderShadowCube(
     Engine::GAPI->SetFarPlane(
         Engine::GAPI->GetRendererState().RendererSettings.SectionDrawRadius *
         WORLD_SECTION_SIZE );
-
-    graphicsEngine->SetRenderingStage( DES_MAIN );
 }

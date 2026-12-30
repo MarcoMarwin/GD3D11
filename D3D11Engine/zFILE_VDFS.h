@@ -72,11 +72,15 @@ private:
     } *vftable;
 
     ~zFILE_VDFS() {
-        reinterpret_cast<void( __thiscall* )(zFILE_VDFS*)>(GothicMemoryLocations::zFILE_VDFS::Destructor)(this);
+        if constexpr ( GothicMemoryLocations::zFILE_VDFS::Destructor != 0 ) {
+            reinterpret_cast<void( __thiscall* )(zFILE_VDFS*)>(GothicMemoryLocations::zFILE_VDFS::Destructor)(this);
+        }
     }
 public:
     zFILE_VDFS( const zSTRING& fileName ) {
-        reinterpret_cast<void( __thiscall* )(zFILE_VDFS*, const zSTRING&)>(GothicMemoryLocations::zFILE_VDFS::Constructor2)(this, fileName);
+        if constexpr ( GothicMemoryLocations::zFILE_VDFS::Constructor2 != 0 ) {
+            reinterpret_cast<void( __thiscall* )(zFILE_VDFS*, const zSTRING&)>(GothicMemoryLocations::zFILE_VDFS::Constructor2)(this, fileName);
+        }
     }
 
     struct Deleter {
@@ -90,10 +94,13 @@ public:
     using Ptr = std::unique_ptr<zFILE_VDFS, Deleter>;
 
     static Ptr Create( const zSTRING& fileName ) {
-
-        auto ptr = new zFILE_VDFS( fileName );
-
-        return Ptr( ptr );
+        if constexpr ( GothicMemoryLocations::zFILE_VDFS::Constructor2 == 0
+            || GothicMemoryLocations::zFILE_VDFS::Destructor == 0 ) {
+            return Ptr( nullptr );
+        } else {
+            auto ptr = new zFILE_VDFS( fileName );
+            return Ptr( ptr );
+        }
     }
 
     static void* operator new(std::size_t count) {

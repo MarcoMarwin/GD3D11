@@ -199,9 +199,9 @@ XRESULT D3D11LegacyDeferredShading::DrawPointlightLights(
             float fadeEnd =
                 settings.GetEffectiveVisualFXDrawRadius();
 
-            float fadeFactor = std::min(
-                1.0f,
-                std::max( 0.0f, ((fadeEnd - (dist + plcb.PL_Range)) / plcb.PL_Range) ) );
+            float fadeFactor = (plcb.PL_Range > 0.0f)
+                ? std::min( 1.0f, std::max( 0.0f, ((fadeEnd - (dist + plcb.PL_Range)) / plcb.PL_Range) ) )
+                : 1.0f;
             plcb.PL_Color.x *= fadeFactor;
             plcb.PL_Color.y *= fadeFactor;
             plcb.PL_Color.z *= fadeFactor;

@@ -192,8 +192,8 @@ void D3D11PFX_DepthOfField::UpdateAdaptiveFocus( float configuredNearDistance ) 
     XMFLOAT3 cameraPosition;
     XMStoreFloat3( &cameraPosition, Engine::GAPI->GetCameraPositionXM() );
     XMFLOAT3 cameraForward;
-    const XMMATRIX inverseView = XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() );
-    XMStoreFloat3( &cameraForward, XMVector3Normalize( inverseView.r[2] ) );
+    const XMMATRIX inverseViewT = XMMatrixTranspose( XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() ) );
+    XMStoreFloat3( &cameraForward, XMVector3Normalize( inverseViewT.r[2] ) );
 
     bool cameraStill = false;
     if ( m_HasPreviousCameraPose ) {

@@ -21,8 +21,8 @@ protected:
     /** Builds the 6-mip Jimenez/CoD compute bloom pyramid (SM5); returns empty handle on FL10/failure. */
     TextureHandle CreateBloomCompute( ID3D11ShaderResourceView* backbuffer, INT2 targetResolution );
 
-    /** FL10 / pixel-shader fallback bloom pyramid into bloomTempBuffer. */
-    void CreateBloom( RenderToTextureBuffer* lum,
+    /** FL10 / pixel-shader fallback bloom pyramid into bloomTempBuffer. Returns false if resources are unavailable. */
+    bool CreateBloom( RenderToTextureBuffer* lum,
                       RenderToTextureBuffer* bloomTempBuffer,
                       ID3D11ShaderResourceView* backbuffer,
                       INT2 targetResolution );

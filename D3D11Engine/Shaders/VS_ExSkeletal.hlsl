@@ -83,7 +83,8 @@ void ApplySkinningCurrent(
 	out float3 skinnedNormal)
 {
     skinnedPos = float3(0, 0, 0);
-    skinnedNormal = float3(0, 0, 0);
+    // Gothic softskin vNormal is authored in boneIndices.x local space only.
+    skinnedNormal = mul(vNormal, (float3x3)BT_CURR( boneIndices.x ));
 
     [unroll]
     for (int i = 0; i < 4; ++i)
@@ -93,7 +94,6 @@ void ApplySkinningCurrent(
 
 		float4x4 boneTransform = BT_CURR( boneIndex );
 		skinnedPos += weight * mul(float4(vPosition[i].xyz, 1.0f), boneTransform).xyz;
-		skinnedNormal += weight * mul(vNormal, (float3x3)boneTransform);
     }
 }
 
@@ -106,7 +106,7 @@ void ApplySkinningPrevious(
 	out float3 skinnedNormal)
 {
 	skinnedPos = float3(0, 0, 0);
-	skinnedNormal = float3(0, 0, 0);
+	skinnedNormal = mul(vNormal, (float3x3)BT_PREV( boneIndices.x ));
 
 	[unroll]
 	for (int i = 0; i < 4; ++i)
@@ -116,7 +116,6 @@ void ApplySkinningPrevious(
 
 		float4x4 boneTransform = BT_PREV( boneIndex );
 		skinnedPos += weight * mul(float4(vPosition[i].xyz, 1.0f), boneTransform).xyz;
-		skinnedNormal += weight * mul(vNormal, (float3x3)boneTransform);
 	}
 }
 
@@ -146,7 +145,8 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vTexcoord2 = float2(-100.0f - npcUpperBodyGate, -100.0f);
 	Output.vTexcoord = Input.vTex1;
 	Output.vDiffuse  = PI_ModelColor;
-	Output.vNormalVS = mul(Input.vBindPoseNormal, (float3x3)mul(M_World, frame.M_View));
+	float3 normalVS = mul(normal, (float3x3)mul(M_World, frame.M_View));
+	Output.vNormalVS = (dot(normalVS, normalVS) > 1e-12f) ? normalize(normalVS) : float3(0.0f, 0.0f, 1.0f);
 	Output.vViewPosition = mul(float4(positionWorld,1), frame.M_View).xyz;
 
 	// Motion Vectors - use UNJITTERED matrices for correct velocity

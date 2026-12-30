@@ -21,7 +21,12 @@ static bool IsImGuiReady() {
 }
 
 static void _VirtualToScreen(int vx, int vy, float& x, float& y) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    if ( !Engine::GraphicsEngine ) {
+        x = 0.0f;
+        y = 0.0f;
+        return;
+    }
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
 
     constexpr float VIRTUAL_WIDTH = 4096;
     constexpr float VIRTUAL_HEIGHT = 4096;
@@ -30,19 +35,31 @@ static void _VirtualToScreen(int vx, int vy, float& x, float& y) {
     y = (static_cast<float>(vy) / VIRTUAL_HEIGHT) * static_cast<float>(res.y);
 }
 static float _VirtualToScreenX(int vx) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    if ( !Engine::GraphicsEngine ) {
+        return 0.0f;
+    }
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
     constexpr float VIRTUAL_WIDTH = 4096;
     return (static_cast<float>(vx) / VIRTUAL_WIDTH) * static_cast<float>(res.x);
 }
 
 static float _VirtualToScreenY(int vy) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    if ( !Engine::GraphicsEngine ) {
+        return 0.0f;
+    }
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
     constexpr float VIRTUAL_HEIGHT = 4096;
     return (static_cast<float>(vy) / VIRTUAL_HEIGHT) * static_cast<float>(res.y);
 }
 
 static int _ScreenToVirtualX(float x) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    if ( !Engine::GraphicsEngine ) {
+        return 0;
+    }
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
+    if ( res.x <= 0 ) {
+        return 0;
+    }
     constexpr float VIRTUAL_WIDTH = 4096;
     return static_cast<int>((x / static_cast<float>(res.x)) * VIRTUAL_WIDTH);
 }
@@ -78,7 +95,7 @@ extern "C" __declspec(dllexport) void __cdecl imgui_set_next_window_bg_alpha( fl
 }
 
 extern "C" __declspec(dllexport) void __cdecl imgui_set_item_tooltip( const char* text ) {
-    if (!IsImGuiReady()) {
+    if ( !IsImGuiReady() || text == nullptr ) {
         return;
     }
     ImGui::SetItemTooltip("%s", text);

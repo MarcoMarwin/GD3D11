@@ -113,19 +113,26 @@ void rainResponse(PS_INPUT input, float3 lightVector, float lightIntensity, floa
         // Inputs: lightVector, eyeVector, dropDir
         float3 L = normalize(lightVector);
         float3 E = normalize(eyeVector);
-        float3 N = normalize(dropDir);
+        float3 N = (dot(dropDir, dropDir) > 1e-8f) ? normalize(dropDir) : float3(0.0f, -1.0f, 0.0f);
 		//float3 N = normalize(input.vNormal);
 		
         bool is_EpLp_angle_ccw = true;
         float hangle = 0;
-        float vangle = abs( (acos(dot(L,N)) * 180/PI) - 90 ); // 0 to 90
+        float vangle = abs( (acos(clamp(dot(L,N), -1.0f, 1.0f)) * 180/PI) - 90 ); // 0 to 90
         
         {
-            float3 Lp = normalize( L - dot(L,N)*N );
-            float3 Ep = normalize( E - dot(E,N)*N );
-            hangle = acos( dot(Ep,Lp) ) * 180/PI;  // 0 to 180
-            hangle = (hangle-10)/20.0;           // -0.5 to 8.5
-            is_EpLp_angle_ccw = dot( N, cross(Ep,Lp)) > 0;
+            float3 lpRaw = L - dot(L,N)*N;
+            float3 epRaw = E - dot(E,N)*N;
+            float lpLenSq = dot(lpRaw, lpRaw);
+            float epLenSq = dot(epRaw, epRaw);
+            if (lpLenSq > 1e-8f && epLenSq > 1e-8f)
+            {
+                float3 Lp = lpRaw * rsqrt(lpLenSq);
+                float3 Ep = epRaw * rsqrt(epLenSq);
+                hangle = acos( clamp(dot(Ep,Lp), -1.0f, 1.0f) ) * 180/PI;  // 0 to 180
+                hangle = (hangle-10)/20.0;           // -0.5 to 8.5
+                is_EpLp_angle_ccw = dot( N, cross(Ep,Lp)) > 0;
+            }
         }
         
         if(vangle>=88.0)

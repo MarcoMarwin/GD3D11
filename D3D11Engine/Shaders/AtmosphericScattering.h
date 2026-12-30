@@ -529,7 +529,9 @@ float4 ComputeWorldLowCloudVolumeWithSteps(float3 cameraWorld, float3 endWorld, 
 
     float skyHorizonWeight = lerp(0.12f, 1.0f, 1.0f - SmootherStep01(saturate((rayDir.y - 0.20f) / 0.52f)));
     float skyHorizonFill = skyPixel * (1.0f - SmootherStep01(saturate((abs(rayDir.y) - 0.008f) / 0.125f)));
-    float nightHorizonClearance = lerp(1.0f, SmootherStep01(saturate((rayDir.y - 0.085f) / 0.220f)), nightTimeBlend * skyPixel);
+    // Apply night horizon clearance equally to sky and geometry so mountain ridges
+    // never show bright cloud silhouettes cut off 1 px below a clear black sky.
+    float nightHorizonClearance = lerp(1.0f, SmootherStep01(saturate((rayDir.y - 0.085f) / 0.220f)), nightTimeBlend);
 
     // Intersect the ray with the cloud slab when looking upward/downward, keeping distant horizon rays open
     // so clouds curve down to meet the ocean horizon smoothly.

@@ -35,8 +35,10 @@ float PSMain( PS_INPUT Input ) : SV_TARGET
 {
 	float3 color = TX_Texture0.Sample(SS_Linear, Input.vTexcoord).rgb;
 	float lum = dot(color, LUM_CONVERT);
+	if (((asuint(lum) & 0x7F800000u) == 0x7F800000u) || !(lum >= 0.0f))
+		return MIN_LUM;
 	float highlightLum = max(0.0f, lum - LUM_HIGHLIGHT_KNEE);
 	lum = min(lum, LUM_HIGHLIGHT_KNEE) + highlightLum / (1.0f + highlightLum * LUM_HIGHLIGHT_COMPRESSION);
 
-	return max(MIN_LUM, lum);
+	return clamp(lum, MIN_LUM, 65504.0f);
 }

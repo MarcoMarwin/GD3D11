@@ -29,7 +29,7 @@ float3 ReconstructVSPositionFromDepthReverseZInfinite( float depth, uint2 pixelC
 
 float3 GR_ComputeSkyMaskColor( float3 skyColor )
 {
-    float3 safeSky = max( skyColor, 0.0f );
+    float3 safeSky = all( isfinite( skyColor ) ) ? clamp( skyColor, 0.0f, 65504.0f ) : 0.0f;
     float luma = dot( safeSky, float3( 0.2126f, 0.7152f, 0.0722f ) );
     // Isolate the bright sun disk/corona while suppressing plain blue sky so 2D radial blur
     // never smears cyan/green rainbow rings or grey washes across open sky.
@@ -102,7 +102,9 @@ float3 GR_EvaluateSoftSkyMask(
             : texDepth.SampleLevel( ssLinear, sampleUV, 0 ).r;
         if ( !(sampleDepth > 0.0000001f) )
         {
-            skyColorSum += max( texColor.SampleLevel( ssLinear, sampleUV, 0 ).rgb, 0.0f ) * weights[i];
+            float3 sampleColor = texColor.SampleLevel( ssLinear, sampleUV, 0 ).rgb;
+            sampleColor = all( isfinite( sampleColor ) ) ? clamp( sampleColor, 0.0f, 65504.0f ) : 0.0f;
+            skyColorSum += sampleColor * weights[i];
             skyWeightSum += weights[i];
         }
     }

@@ -628,7 +628,9 @@ D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
 
         if ( dist + lightRange < settings.GetEffectiveVisualFXDrawRadius() ) {
             float fadeEnd = settings.GetEffectiveVisualFXDrawRadius();
-            float fadeFactor = std::min( 1.0f, std::max( 0.0f, ((fadeEnd - (dist + lightRange)) / lightRange) ) );
+            float fadeFactor = (lightRange > 0.0f)
+                ? std::min( 1.0f, std::max( 0.0f, ((fadeEnd - (dist + lightRange)) / lightRange) ) )
+                : 1.0f;
             lightColor.x *= fadeFactor;
             lightColor.y *= fadeFactor;
             lightColor.z *= fadeFactor;

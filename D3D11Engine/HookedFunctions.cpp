@@ -24,6 +24,7 @@
 #include "oCNPC.h"
 #include "zCSkyController_Outdoor.h"
 #include "zCInput_Win32.h"
+#include "zCLightmap.h"
 
 #include "zQuat.h"
 #include "zMat4.h"
@@ -411,6 +412,7 @@ void __fastcall HookedFunctionInfo::hooked_SetLightmap( void* polygonPtr ) {
         #endif
 
         lightmap = reinterpret_cast<zCLightmap*>(alloc_lightmap);
+        lightmap->LightmapOrigin = lightmap->LightmapUVUp = lightmap->LightmapUVRight = XMFLOAT3( 0.0f, 0.0f, 0.0f );
     }
 
     zCPolygon* polygon = reinterpret_cast<zCPolygon*>(polygonPtr);

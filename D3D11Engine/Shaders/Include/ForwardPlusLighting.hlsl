@@ -134,8 +134,9 @@ float3 FP_ComputePointLighting(
     float vegetationBacklitMask, float snowCover = 0.0f, float footprintShadow = 1.0f, float ssrStrength = 0.0f, float3 fpPerturbWS = float3( 0.0f, 0.0f, 0.0f ) )
 {
     float2 unjitteredScreenPos = screenPos - SQ_JitterOffset * FP_ViewportSize;
+    uint numTilesY = max( ((uint)max( FP_ViewportSize.y, 1.0f ) + FP_TILE_SIZE - 1u) / FP_TILE_SIZE, 1u );
     uint tileX = min( (uint)max( 0.0f, unjitteredScreenPos.x ) / FP_TILE_SIZE, FP_NumTilesX - 1u );
-    uint tileY = (uint)max( 0.0f, unjitteredScreenPos.y ) / FP_TILE_SIZE;
+    uint tileY = min( (uint)max( 0.0f, unjitteredScreenPos.y ) / FP_TILE_SIZE, numTilesY - 1u );
     uint tileIndex = tileY * FP_NumTilesX + tileX;
     float zView = abs( vsPosition.z );
     float zSliceT = log2( max( zView, FP_ClusterNearZ ) / FP_ClusterNearZ )
@@ -179,7 +180,7 @@ float3 FP_ComputePointLighting(
         float3 lightDir = light.PositionView - vsPosition;
         float distance = length( lightDir );
         
-        if ( distance >= light.Range )
+        if ( distance >= light.Range || distance <= 1e-4f )
             continue;
             
         lightDir /= distance;
@@ -298,7 +299,7 @@ float3 FP_ComputeSunLighting(
     float backTransmissionDirect = max( thinDirect - frontDirect, 0.0f ) * saturate( backlitFoliageWeight * AC_EnableSSS );
     float sun = saturate( (frontDirect + backTransmissionDirect) * shadow ) * mainLightVisibility * lerp( 1.0f, footprintShadow, 0.30f );
 
-    spec = pow( spec, specPower ) * specIntensity * lerp( 1.0f, footprintShadow, 0.45f );
+    spec = ( spec > 0.0f ? pow( spec, max( specPower, 1.0f ) ) : 0.0f ) * specIntensity * lerp( 1.0f, footprintShadow, 0.45f );
 
     float snowVertAO = lerp( vertLighting, max( vertLighting, 0.72f ), grassSnowCollarMask * 0.78f );
     float shadowAO = lerp( 1.0f, snowVertAO, lerp( SQ_ShadowAOStrength, SQ_ShadowAOStrength * 0.72f, snowCover ) ) * lerp( 1.0f, footprintShadow, 0.22f );

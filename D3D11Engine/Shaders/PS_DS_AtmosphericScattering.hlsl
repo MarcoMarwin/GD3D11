@@ -252,7 +252,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
     float frontDirect = PLS_ComputeSnowDirectNdl(mainLightDir, snowNormalVS, saturate(dot(mainLightDir, snowNormalVS)), snowCover * (1.0f - fpSlopeStrength * 0.85f));
     float backTransmissionDirect = max(directNoL - frontDirect, 0.0f) * saturate(backlitFoliageWeight * AC_EnableSSS);
     float sun = saturate((frontDirect + backTransmissionDirect) * shadow) * mainLightVisibility * lerp(1.0f, footprintShadow, 0.30f);
-    spec = pow(spec, specPower) * specIntensity * lerp(1.0f, footprintShadow, 0.45f);
+    spec = (spec > 0.0f ? pow(spec, max(specPower, 1.0f)) : 0.0f) * specIntensity * lerp(1.0f, footprintShadow, 0.45f);
 
     float snowVertAO = lerp(vertLighting, max(vertLighting, 0.72f), grassSnowCollarMask * 0.78f);
     float shadowAO = lerp(1.0f, snowVertAO, lerp(SQ_ShadowAOStrength, SQ_ShadowAOStrength * 0.72f, snowCover)) * lerp(1.0f, footprintShadow, 0.22f);

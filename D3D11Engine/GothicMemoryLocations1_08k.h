@@ -124,6 +124,7 @@ struct GothicMemoryLocations {
         static const unsigned int ReadInt = 0x0045CDB0;
         static const unsigned int ReadBool = 0x0045CB80;
         static const unsigned int ReadDWORD = 0x0045CEA0;
+        static const unsigned int ReadReal = 0x0045CF90;
         static const unsigned int WriteString = 0x0045C9F0;
         static const unsigned int Offset_CommandLine = 0x284;
     };
@@ -146,7 +147,9 @@ struct GothicMemoryLocations {
     };
 
     struct zCSkyController_Outdoor {
-        static const unsigned int OBJ_ActivezCSkyController = 0x0099AC8C;
+        static const unsigned int OBJ_ActivezCSkyController = 0x008CEBB8;
+
+        static const unsigned int RenderSkyPre = 0x005C0900;
 
         //static const unsigned int Offset_Sun = 0x5F4; // First of the two planets
         static const unsigned int Offset_MasterTime = 0x6C;
@@ -334,6 +337,7 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_Lightmap = 0x1C;
 
         static const unsigned int GetLightStatAtPos = 0x00597950;
+        static const unsigned int PrepareRendering = 0x005960A0;
         static const unsigned int AllocVerts = 0x00599840;
         static const unsigned int CalcNormal = 0x00596540;
 
@@ -357,6 +361,8 @@ struct GothicMemoryLocations {
         static const unsigned int ConstructorEmptyPtr = 0x00402B30;
         static const unsigned int ConstructorCharPtr = 0x004013A0;
         static const unsigned int DestructorCharPtr = 0x00401260;
+        static const unsigned int OperatorAssignCharPtr = 0x004C5820;
+        static const unsigned int OperatorAssignString = 0x0057E0C0;
     };
 
     struct zCModelPrototype {
@@ -484,6 +490,7 @@ struct GothicMemoryLocations {
 
     struct zCWorld {
         static const unsigned int Render = 0x005F3EC0;
+        static const unsigned int Destructor = 0x005F2A10;
         static const unsigned int LoadWorld = 0x005F8A00;
         static const unsigned int VobRemovedFromWorld = 0x005F64C0;
         static const unsigned int VobAddedToWorld = 0x005F6360;

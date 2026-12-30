@@ -78,8 +78,9 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
 
     // Find the cluster first so pixels with zero point lights skip G-buffer, snow, and footprint work completely.
     float2 unjitteredPixelCoord = float2( pixelCoord ) - JitterOffset * ViewportSize;
+    uint numTilesY = max( ((uint)max( ViewportSize.y, 1.0f ) + TILE_SIZE - 1u) / TILE_SIZE, 1u );
     uint tileX = min( (uint)max( 0.0f, unjitteredPixelCoord.x ) / TILE_SIZE, NumTilesX - 1u );
-    uint tileY = (uint)max( 0.0f, unjitteredPixelCoord.y ) / TILE_SIZE;
+    uint tileY = min( (uint)max( 0.0f, unjitteredPixelCoord.y ) / TILE_SIZE, numTilesY - 1u );
     uint tileIndex = tileY * NumTilesX + tileX;
     float zView = abs( vsPosition.z );
     float zSliceT = log2( max( zView, ClusterNearZ ) / ClusterNearZ )

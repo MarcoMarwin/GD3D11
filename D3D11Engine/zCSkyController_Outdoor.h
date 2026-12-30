@@ -8,14 +8,14 @@
 
 class zCSkyPlanet {
 public:
-    int vtbl;
-    void* mesh; // 0
-    XMFLOAT4 color0; // 4 
-    XMFLOAT4 color1; // 20
-    float		size; // 36
-    XMFLOAT3 pos; // 40
-    XMFLOAT3 rotAxis; // 52
+    void* mesh; // 0x00
+    XMFLOAT4 color0; // 0x04
+    XMFLOAT4 color1; // 0x14
+    float size; // 0x24
+    XMFLOAT3 pos; // 0x28
+    XMFLOAT3 rotAxis; // 0x34
 };
+static_assert( sizeof( zCSkyPlanet ) == 0x40, "zCSkyPlanet must match ZenGin's 0x40-byte layout" );
 
 enum zESkyLayerMode {
     zSKY_LAYER_MODE_POLY,
@@ -25,6 +25,9 @@ enum zESkyLayerMode {
 class zCSkyLayerData {
 public:
     zESkyLayerMode SkyMode;
+#ifdef BUILD_GOTHIC_1_08k
+    zCTexture* TexBox[5];
+#endif
     zCTexture* Tex;
     char zSTring_TexName[20];
 
@@ -32,6 +35,11 @@ public:
     float TexScale;
     XMFLOAT2 TexSpeed;
 };
+#ifdef BUILD_GOTHIC_1_08k
+static_assert( sizeof( zCSkyLayerData ) == 0x40 && offsetof( zCSkyLayerData, TexAlpha ) == 0x30 );
+#else
+static_assert( sizeof( zCSkyLayerData ) == 0x2C && offsetof( zCSkyLayerData, TexAlpha ) == 0x1C );
+#endif
 
 class zCSkyState {
 public:
@@ -45,6 +53,7 @@ public:
     int	CloudShadowOn;
     zCSkyLayerData	Layer[2];
 };
+static_assert( offsetof( zCSkyState, Layer ) == 0x40 );
 
 enum zTWeather {
     zTWEATHER_SNOW,
@@ -141,6 +150,51 @@ public:
             DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCSkyControler_ClearBackground, &zCSkyController_Outdoor::hooked_zCSkyControler_ClearBackground  );
         if ( HookedFunctions::OriginalFunctions.original_zCSkyControler_Outdoor_ProcessRainFX )
             DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCSkyControler_Outdoor_ProcessRainFX, &zCSkyController_Outdoor::hooked_ProcessRainFX );
+
+        if constexpr ( GothicMemoryLocations::zCSkyController_Outdoor::RenderSkyPre != 0 )
+            DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCSkyControler_Outdoor_RenderSkyPre, &zCSkyController_Outdoor::hooked_RenderSkyPre );
+    }
+
+    /** Suppresses stock fixed-function sky rendering when calling a barrier controller's RenderSkyPre override. */
+    static inline bool SuppressStockSky = false;
+
+    static void __fastcall hooked_RenderSkyPre( void* thisPtr, void* ) {
+        if ( SuppressStockSky ) {
+            return;
+        }
+        zCPolygon::PrepareRendering();
+        HookedFunctions::OriginalFunctions.original_zCSkyControler_Outdoor_RenderSkyPre( thisPtr );
+    }
+
+    /** RAII guard for SuppressStockSky during barrier rendering. */
+    struct ScopedBarrierRender {
+        ScopedBarrierRender() { SuppressStockSky = true; }
+        ~ScopedBarrierRender() { SuppressStockSky = false; }
+    };
+
+    /** Returns true when a derived controller overrides RenderSkyPre (e.g. oCSkyControler_Barrier). */
+    bool HasDerivedRenderSkyPre() {
+        constexpr unsigned int stockRenderSkyPre = GothicMemoryLocations::zCSkyController_Outdoor::RenderSkyPre;
+        if constexpr ( stockRenderSkyPre == 0 ) {
+            return false;
+        } else {
+            DWORD* vtbl = reinterpret_cast<DWORD*>(*reinterpret_cast<DWORD*>(this));
+            return vtbl[GothicMemoryLocations::zCSkyController::VTBL_RenderSkyPre] != stockRenderSkyPre;
+        }
+    }
+
+    /** Returns true if the derived barrier/sky override should run this frame. */
+    bool WantsBarrierRender() {
+#ifdef BUILD_GOTHIC_1_08k
+        return true;
+#else
+#if defined(OPT_MANAGE_SKY_EFFECTS_SUPPORTED) && !defined(BUILD_SPACER)
+        if ( !GetSkyEffectsEnabled() ) {
+            return false;
+        }
+#endif
+        return true;
+#endif
     }
 
     static void __fastcall hooked_ProcessRainFX( void* thisPtr, void* edx ) {
@@ -365,7 +419,8 @@ public:
             ? 4.71375f
             : skyTime * timeScale * XM_2PI - XM_PIDIV2;
 
-        constexpr XMVECTORF32 moonPos = { -60, 0, 100, 0 };
+        // ZenGin zCSkyControler_Outdoor::Init sets planets[1].pos = normalize(-30, 0, 80)
+        constexpr XMVECTORF32 moonPos = { -30, 0, 80, 0 };
         const XMFLOAT3 rotAxis = XMFLOAT3( 1, 0, 0 );
         const XMFLOAT4X4 moonRotation =
             HookedFunctions::OriginalFunctions.original_Alg_Rotation3DNRad( rotAxis, -angle );

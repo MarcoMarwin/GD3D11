@@ -244,7 +244,7 @@ XRESULT D3D11PFX_GodRays::RenderCS(
     engine->GetContext()->OMSetRenderTargets( 1, &nullRtv, nullptr );
 
     auto res = engine->GetResolution();
-    INT2 ds4Size = { res.x / 4, res.y / 4 };
+    INT2 ds4Size = { std::max( 1, res.x / 4 ), std::max( 1, res.y / 4 ) };
 
     // Acquire DS4 UAV-capable textures from the pool
     auto maskBuffer = FxRenderer->GetTexturePool()->Acquire(
@@ -253,11 +253,18 @@ XRESULT D3D11PFX_GodRays::RenderCS(
     auto zoomBuffer = FxRenderer->GetTexturePool()->Acquire(
         TexturePool::Description{ ds4Size.x, ds4Size.y, engine->GetBackBufferFormat(),
             D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE } );
+    auto maskCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayMask );
+    auto zoomCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayZoom );
+    if ( !maskBuffer || !maskBuffer->GetUnorderedAccessView() || !maskBuffer->GetShaderResView()
+        || !zoomBuffer || !zoomBuffer->GetUnorderedAccessView() || !zoomBuffer->GetShaderResView()
+        || !maskCS || !zoomCS ) {
+        context->OMSetRenderTargets( 1, oldRTV.GetAddressOf(), oldDSV.Get() );
+        return XR_FAILED;
+    }
 
     auto clampSampler = engine->GetClampSamplerState();
 
     // --- Pass 1: Compute Shader Mask ---
-    auto maskCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayMask );
     maskCS->Apply();
 
     context->CSSetSamplers( 0, 1, &clampSampler );
@@ -276,7 +283,6 @@ XRESULT D3D11PFX_GodRays::RenderCS(
     context->CSSetShaderResources( 0, 2, nullSRVs );
 
     // --- Pass 2: Compute Shader Zoom ---
-    auto zoomCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayZoom );
     zoomCS->Apply();
 
     zoomCS->GetBuffer( "GodRayZoomConstantBuffer" ).Update( &gcb ).Bind();
@@ -449,7 +455,7 @@ XRESULT D3D11PFX_GodRays::RenderToTextureCS(
     context->OMSetRenderTargets( 1, &nullRtv, nullptr );
 
     auto res = engine->GetResolution();
-    INT2 ds4Size = { res.x / 4, res.y / 4 };
+    INT2 ds4Size = { std::max( 1, res.x / 4 ), std::max( 1, res.y / 4 ) };
 
     auto maskBuffer = FxRenderer->GetTexturePool()->Acquire(
         TexturePool::Description{ ds4Size.x, ds4Size.y, engine->GetBackBufferFormat(),
@@ -457,11 +463,17 @@ XRESULT D3D11PFX_GodRays::RenderToTextureCS(
     auto zoomBuffer = FxRenderer->GetTexturePool()->Acquire(
         TexturePool::Description{ ds4Size.x, ds4Size.y, engine->GetBackBufferFormat(),
             D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE } );
+    auto maskCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayMask );
+    auto zoomCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayZoom );
+    if ( !maskBuffer || !maskBuffer->GetUnorderedAccessView() || !maskBuffer->GetShaderResView()
+        || !zoomBuffer || !zoomBuffer->GetUnorderedAccessView() || !zoomBuffer->GetShaderResView()
+        || !maskCS || !zoomCS ) {
+        return XR_FAILED;
+    }
 
     auto clampSampler = engine->GetClampSamplerState();
 
     // --- Pass 1: CS Mask ---
-    auto maskCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayMask );
     maskCS->Apply();
     context->CSSetSamplers( 0, 1, &clampSampler );
 
@@ -477,7 +489,6 @@ XRESULT D3D11PFX_GodRays::RenderToTextureCS(
     context->CSSetShaderResources( 0, 2, nullSRVs );
 
     // --- Pass 2: CS Zoom ---
-    auto zoomCS = engine->GetShaderManager().GetCShader( CShaderID::CS_PFX_GodRayZoom );
     zoomCS->Apply();
     zoomCS->GetBuffer( "GodRayZoomConstantBuffer" ).Update( &gcb ).Bind();
     context->CSSetSamplers( 0, 1, &clampSampler );

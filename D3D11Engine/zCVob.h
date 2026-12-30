@@ -51,7 +51,8 @@ public:
     static void __fastcall Hooked_EndMovement( zCVob* thisptr, void* unknwn ) {
         bool vobHasMoved = false;
         if ( (*reinterpret_cast<unsigned char*>(reinterpret_cast<DWORD>(thisptr) + 0xE8) & 0x03) && thisptr->GetHomeWorld() ) {
-            vobHasMoved = (*reinterpret_cast<unsigned char*>(*reinterpret_cast<DWORD*>(reinterpret_cast<DWORD>(thisptr) + 0xFC) + 0x88) & 0x03);
+            if ( const DWORD collObj = *reinterpret_cast<DWORD*>(reinterpret_cast<DWORD>(thisptr) + 0xFC) )
+                vobHasMoved = (*reinterpret_cast<unsigned char*>(collObj + 0x88) & 0x03);
         }
 
         HookedFunctions::OriginalFunctions.original_zCVobEndMovement( thisptr );
@@ -71,7 +72,8 @@ public:
 
         bool vobHasMoved = false;
         if ( (*reinterpret_cast<unsigned char*>(reinterpret_cast<DWORD>(thisptr) + 0x108) & 0x03) && thisptr->GetHomeWorld() ) {
-            vobHasMoved = (*reinterpret_cast<unsigned char*>(*reinterpret_cast<DWORD*>(reinterpret_cast<DWORD>(thisptr) + 0x11C) + 0x88) & 0x03);
+            if ( const DWORD collObj = *reinterpret_cast<DWORD*>(reinterpret_cast<DWORD>(thisptr) + 0x11C) )
+                vobHasMoved = (*reinterpret_cast<unsigned char*>(collObj + 0x88) & 0x03);
         }
 
         HookedFunctions::OriginalFunctions.original_zCVobEndMovement( thisptr, transformChanged_hint );
@@ -90,6 +92,7 @@ public:
             // Notify the world. We are doing this here for safety so nothing possibly deleted remains in our world.
             if ( Engine::GAPI && !Engine::IsShuttingDown() ) {
                 Engine::GAPI->OnRemovedVob( thisptr, thisptr->GetHomeWorld() );
+                Engine::GAPI->OnVobDestroyed( thisptr );
             }
 
         hook_outfunc

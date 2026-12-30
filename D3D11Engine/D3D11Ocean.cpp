@@ -128,8 +128,9 @@ void D3D11Ocean::FillConsts( PassConsts& c, int cascade, float time, float dt, f
 
 
 bool D3D11Ocean::Update( D3D11GraphicsEngine& engine, const GothicRendererSettings& settings ) {
+    (void)settings;
     m_Ready = false;
-    if ( !settings.GetEffectiveWaterAnimation() || FeatureLevel10Compatibility ) {
+    if ( FeatureLevel10Compatibility ) {
         if ( m_Quality >= 0 ) Release();
         OceanFFT::GetSurface().Refresh( 0, 0.0f, 0.0f, 0.0f, 0.0f, 0 );
         m_Failed = false;

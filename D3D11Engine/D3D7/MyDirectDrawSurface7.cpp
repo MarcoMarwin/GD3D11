@@ -472,7 +472,9 @@ HRESULT MyDirectDrawSurface7::Lock( LPRECT lpDestRect, LPDDSURFACEDESC2 lpDDSurf
         graphicsEngine->ResetPresentPending();
 
         if ( !data || buffersize.x <= 0 || buffersize.y <= 0 || pixelSize <= 0 ) {
-            return S_OK;
+            lpDDSurfaceDesc->lpSurface = nullptr;
+            CreatingThumbnail = false;
+            return E_FAIL;
         }
 
         lpDDSurfaceDesc->ddpfPixelFormat.dwRGBBitCount = 32;

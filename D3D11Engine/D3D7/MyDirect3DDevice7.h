@@ -255,11 +255,28 @@ public:
             state.DepthState.SetDirty();
             break;
         }
+        case D3DRENDERSTATE_ZWRITEENABLE: {
+            if ( state.RendererInfo.RenderStage == STAGE_DRAW_SKY ) {
+                // we do custom Sky rendering behavior
+                break;
+            }
+            state.DepthState.DepthWriteEnabled = Value != 0;
+            state.DepthState.SetDirty();
+            break;
+        }
 		case D3DRENDERSTATE_ALPHATESTENABLE: state.GraphicsState.SetGraphicsSwitch( GSWITCH_ALPHAREF, Value != 0 );	break;
 		case D3DRENDERSTATE_SRCBLEND: state.BlendState.SrcBlend = static_cast<GothicBlendStateInfo::EBlendFunc>(Value); state.BlendState.SetDirty(); break;
 		case D3DRENDERSTATE_DESTBLEND: state.BlendState.DestBlend = static_cast<GothicBlendStateInfo::EBlendFunc>(Value); state.BlendState.SetDirty(); break;
 		//case D3DRENDERSTATE_CULLMODE: state.RasterizerState.CullMode = static_cast<GothicRasterizerStateInfo::ECullMode>(Value); state.RasterizerState.SetDirty(); break;
-		case D3DRENDERSTATE_ZFUNC: state.DepthState.DepthBufferCompareFunc = static_cast<GothicDepthBufferStateInfo::ECompareFunc>(Value); state.DepthState.SetDirty(); break;
+        case D3DRENDERSTATE_ZFUNC: {
+            if ( state.RendererInfo.RenderStage == STAGE_DRAW_SKY ) {
+                // Preserve reversed-Z greater-equal sky depth test.
+                break;
+            }
+            state.DepthState.DepthBufferCompareFunc = static_cast<GothicDepthBufferStateInfo::ECompareFunc>(Value);
+            state.DepthState.SetDirty();
+            break;
+        }
 		case D3DRENDERSTATE_ALPHAREF: state.GraphicsState.FF_AlphaRef = static_cast<float>(Value) / 255.0f; break; // Ref for masked
 		case D3DRENDERSTATE_ALPHABLENDENABLE: state.BlendState.BlendEnabled = Value != 0; state.BlendState.SetDirty(); break;
 		case D3DRENDERSTATE_ZBIAS: state.RasterizerState.ZBias = Value; state.DepthState.SetDirty(); break;
@@ -556,8 +573,8 @@ public:
                 ? VShaderID::VS_TransformedEx_MAX_Z
                 : VShaderID::VS_TransformedEx;
 
-			Engine::GraphicsEngine->SetActiveVertexShader( VShaderID::VS_TransformedEx );
-			Engine::GraphicsEngine->BindViewportInformation( VShaderID::VS_TransformedEx, 0 );
+			Engine::GraphicsEngine->SetActiveVertexShader( vs );
+			Engine::GraphicsEngine->BindViewportInformation( vs, 0 );
 			break;
         }
 
@@ -571,7 +588,9 @@ public:
 			vertexList.clear();
 			WorldConverter::TriangleFanToList( &exv[0], dwVertexCount, &vertexList );
 
-			Engine::GraphicsEngine->DrawVertexArray( &vertexList[0], vertexList.size() );
+			if ( !vertexList.empty() ) {
+				Engine::GraphicsEngine->DrawVertexArray( &vertexList[0], vertexList.size() );
+			}
 		} else {
 			if ( dptPrimitiveType == D3DPT_TRIANGLELIST )
 				Engine::GraphicsEngine->DrawVertexArray( &exv[0], dwVertexCount );

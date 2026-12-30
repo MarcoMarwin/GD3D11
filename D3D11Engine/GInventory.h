@@ -14,6 +14,9 @@ public:
     /** Called when a VOB got removed from the world */
     bool OnRemovedVob( zCVob* vob, zCWorld* world );
 
+    /** Drops any inventory preview referencing a dying MeshVisualInfo. */
+    void OnStaticVisualInfoDeleted( const struct BaseVisualInfo* info );
+
     /** Draws the inventory for the given world */
     void DrawInventory( zCWorld* world, zCCamera& camera );
 

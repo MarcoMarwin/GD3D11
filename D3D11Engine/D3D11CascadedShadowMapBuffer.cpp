@@ -41,10 +41,16 @@ HRESULT D3D11CascadedShadowMapBuffer::Resize( UINT size, UINT numCascades ) {
         return E_FAIL;
     }
 
-    m_numCascades = std::clamp<UINT>( numCascades, 1, MAX_CSM_CASCADES );
+    const UINT wantedCascades = std::clamp<UINT>( numCascades, 1, MAX_CSM_CASCADES );
+    const UINT wantedSize = std::max<UINT>( size, 512 );
+    if ( m_texture && m_size == wantedSize && m_numCascades == wantedCascades ) {
+        return S_OK;
+    }
+
+    m_numCascades = wantedCascades;
 
     // Clamp size to valid range
-    m_size = std::max<UINT>( size, 512 );
+    m_size = wantedSize;
 
     Release();
 
@@ -86,7 +92,8 @@ HRESULT D3D11CascadedShadowMapBuffer::Resize( UINT size, UINT numCascades ) {
         LE( m_device->CreateDepthStencilView( m_texture.Get(), &dsvDesc, m_cascadeDSVs[i].GetAddressOf() ) );
         if ( FAILED( hr ) || !m_cascadeDSVs[i] ) {
             LogError() << "CascadedShadowMap::Resize - Failed to create DSV for cascade " << i;
-            return hr;
+            Release();
+            return FAILED( hr ) ? hr : E_FAIL;
         }
         SetDebugName( m_cascadeDSVs[i].Get(), "CascadedShadowMap_DSV_Cascade" + std::to_string( i ) );
     }
@@ -103,7 +110,8 @@ HRESULT D3D11CascadedShadowMapBuffer::Resize( UINT size, UINT numCascades ) {
     LE( m_device->CreateShaderResourceView( m_texture.Get(), &srvDesc, m_srv.GetAddressOf() ) );
     if ( FAILED( hr ) || !m_srv ) {
         LogError() << "CascadedShadowMap::Resize - Failed to create SRV";
-        return hr;
+        Release();
+        return FAILED( hr ) ? hr : E_FAIL;
     }
     SetDebugName( m_srv.Get(), "CascadedShadowMap_SRV" );
 

@@ -97,6 +97,8 @@ protected:
     /** Loads the sky textures */
     XRESULT LoadSkyResources();
 
+    static void HoldZenTexture( zCTexture*& slot, zCTexture* texture );
+
     /** Adds a sky texture. Sky textures must be in order to make the daytime work */
     XRESULT AddSkyTexture( const std::string& file );
 

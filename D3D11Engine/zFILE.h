@@ -28,7 +28,7 @@ public:
             //LogInfo() << "Got file ext: " << ext;
 
             int slashpos = file.find_last_of( "\\" );
-            if ( slashpos >= 0 ) {
+            if ( slashpos >= 0 && extpos > slashpos ) {
                 name = &file[slashpos + 1]; // Strip directories
                 name.resize( name.size() - (ext.size() + 1) ); // Strip file extension
 
@@ -36,7 +36,11 @@ public:
             }
         }
 
-        name.resize( name.size() - 2 ); // Strip -C
+        if ( name.size() >= 2 ) {
+            name.resize( name.size() - 2 ); // Strip -C
+        } else {
+            name.clear();
+        }
 
         Engine::GAPI->SetTextureTestBindMode( true, name );
 

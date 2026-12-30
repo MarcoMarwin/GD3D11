@@ -102,7 +102,12 @@ HRESULT D3D11ShadowAtlas::Resize( UINT cascade0Size ) {
         return E_FAIL;
     }
 
-    m_cascade0Size = std::max<UINT>( cascade0Size, 512 );
+    const UINT wantedSize = std::max<UINT>( cascade0Size, 512 );
+    if ( m_texture && m_cascade0Size == wantedSize && m_numCascades > 0 ) {
+        return S_OK;
+    }
+
+    m_cascade0Size = wantedSize;
 
     Release();
     ComputeLayout();
@@ -143,7 +148,8 @@ HRESULT D3D11ShadowAtlas::Resize( UINT cascade0Size ) {
     LE( m_device->CreateDepthStencilView( m_texture.Get(), &dsvDesc, m_dsv.GetAddressOf() ) );
     if ( FAILED( hr ) || !m_dsv ) {
         LogError() << "ShadowAtlas::Resize - Failed to create DSV";
-        return hr;
+        Release();
+        return FAILED( hr ) ? hr : E_FAIL;
     }
     SetDebugName( m_dsv.Get(), "ShadowAtlas_DSV" );
 
@@ -157,7 +163,8 @@ HRESULT D3D11ShadowAtlas::Resize( UINT cascade0Size ) {
     LE( m_device->CreateShaderResourceView( m_texture.Get(), &srvDesc, m_srv.GetAddressOf() ) );
     if ( FAILED( hr ) || !m_srv ) {
         LogError() << "ShadowAtlas::Resize - Failed to create SRV";
-        return hr;
+        Release();
+        return FAILED( hr ) ? hr : E_FAIL;
     }
     SetDebugName( m_srv.Get(), "ShadowAtlas_SRV" );
 
@@ -174,8 +181,16 @@ HRESULT D3D11ShadowAtlas::Resize( UINT cascade0Size ) {
 
 HRESULT D3D11ShadowAtlas::Resize( UINT cascade0Size, UINT numCascades ) {
     constexpr UINT MAX_SHADOW_ATLAS_CASCADES = 4;
-    m_numCascades = std::clamp<UINT>( numCascades, 1, MAX_SHADOW_ATLAS_CASCADES );
-    return Resize( cascade0Size );
+    const UINT wantedCascades = std::clamp<UINT>( numCascades, 1, MAX_SHADOW_ATLAS_CASCADES );
+    const UINT wantedSize = std::max<UINT>( cascade0Size, 512 );
+    if ( m_texture && m_cascade0Size == wantedSize && m_numCascades == wantedCascades ) {
+        return S_OK;
+    }
+    if ( m_numCascades != wantedCascades ) {
+        m_numCascades = wantedCascades;
+        Release();
+    }
+    return Resize( wantedSize );
 }
 
 ID3D11DepthStencilView* D3D11ShadowAtlas::GetDepthStencilView() const {

@@ -79,11 +79,21 @@ void ConstantBufferPool::Initialize( ID3D11Device* device, uint32_t totalSizeInB
 
     for ( uint32_t i = 0; i < FrameCount; i++ ) {
         FrameSlot& frameSlot = m_frames[i];
-        device->CreateBuffer( &bufferDesc, nullptr, frameSlot.Buffer.ReleaseAndGetAddressOf() );
-        device->CreateQuery( &queryDesc, frameSlot.FrameFence.ReleaseAndGetAddressOf() );
+        HRESULT bufHr = device->CreateBuffer( &bufferDesc, nullptr, frameSlot.Buffer.ReleaseAndGetAddressOf() );
+        if ( FAILED( bufHr ) ) {
+            LogError() << m_debugName << ": CreateBuffer failed for frame " << i << " (hr=" << std::hex << bufHr << ")";
+            frameSlot.Buffer.Reset();
+        }
+        HRESULT qryHr = device->CreateQuery( &queryDesc, frameSlot.FrameFence.ReleaseAndGetAddressOf() );
+        if ( FAILED( qryHr ) ) {
+            LogError() << m_debugName << ": CreateQuery failed for frame " << i << " (hr=" << std::hex << qryHr << ")";
+            frameSlot.FrameFence.Reset();
+        }
         frameSlot.FencePending = false;
 
-        SetDebugName( frameSlot.Buffer.Get(), m_debugName + "_frame" + std::to_string( i ) );
+        if ( frameSlot.Buffer ) {
+            SetDebugName( frameSlot.Buffer.Get(), m_debugName + "_frame" + std::to_string( i ) );
+        }
     }
 }
 
@@ -94,7 +104,7 @@ void ConstantBufferPool::WaitForSlot( FrameSlot& slot ) {
     }
 
     BOOL signaled = FALSE;
-    while ( m_Context->GetData( slot.FrameFence.Get(), &signaled, sizeof( signaled ), 0 ) != S_OK ) {
+    while ( m_Context->GetData( slot.FrameFence.Get(), &signaled, sizeof( signaled ), 0 ) == S_FALSE ) {
         Sleep( 0 );
     }
 

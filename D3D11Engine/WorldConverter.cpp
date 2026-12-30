@@ -85,6 +85,64 @@ namespace {
         meshInfo->HasBoundingBox = true;
     }
 
+    /** Returns true when a normal is zero-length, non-finite, or astronomically large. */
+    bool IsDegenerateNormal( FXMVECTOR n ) {
+        const float len2 = XMVectorGetX( XMVector3LengthSq( n ) );
+        return !(len2 > 1e-12f) || !(len2 < 1e12f);
+    }
+
+    /** Rebuilds fallback face-averaged normals for vertices authored with zero/degenerate normals. */
+    void RepairZeroLengthVertexNormals( std::vector<ExVertexStruct>& vertices, const std::vector<VERTEX_INDEX>& indices ) {
+        bool anyZero = false;
+        for ( const auto& vx : vertices ) {
+            if ( IsDegenerateNormal( XMLoadFloat3( &vx.Normal ) ) ) {
+                anyZero = true;
+                break;
+            }
+        }
+        if ( !anyZero ) {
+            return;
+        }
+
+        std::vector<XMFLOAT3> accum( vertices.size(), XMFLOAT3( 0, 0, 0 ) );
+        for ( size_t i = 0; i + 2 < indices.size(); i += 3 ) {
+            const VERTEX_INDEX i0 = indices[i];
+            const VERTEX_INDEX i1 = indices[i + 1];
+            const VERTEX_INDEX i2 = indices[i + 2];
+            if ( i0 >= vertices.size() || i1 >= vertices.size() || i2 >= vertices.size() ) {
+                continue;
+            }
+            const XMVECTOR p0 = XMLoadFloat3( &vertices[i0].Position );
+            const XMVECTOR p1 = XMLoadFloat3( &vertices[i1].Position );
+            const XMVECTOR p2 = XMLoadFloat3( &vertices[i2].Position );
+            const XMVECTOR faceNormal = XMVector3Cross( p1 - p0, p2 - p0 );
+            if ( IsDegenerateNormal( faceNormal ) ) {
+                continue;
+            }
+
+            for ( VERTEX_INDEX idx : { i0, i1, i2 } ) {
+                if ( IsDegenerateNormal( XMLoadFloat3( &vertices[idx].Normal ) ) ) {
+                    XMFLOAT3 sum;
+                    XMStoreFloat3( &sum, XMLoadFloat3( &accum[idx] ) + faceNormal );
+                    accum[idx] = sum;
+                }
+            }
+        }
+
+        for ( size_t i = 0; i < vertices.size(); i++ ) {
+            if ( !IsDegenerateNormal( XMLoadFloat3( &vertices[i].Normal ) ) ) {
+                continue;
+            }
+
+            XMVECTOR n = XMLoadFloat3( &accum[i] );
+            n = IsDegenerateNormal( n )
+                ? XMVectorSet( 0.0f, 1.0f, 0.0f, 0.0f )
+                : XMVector3Normalize( n );
+
+            XMStoreFloat3( &vertices[i].Normal, n );
+        }
+    }
+
     constexpr uint32_t WORLD_MESH_CLUSTER_TARGET_TRIANGLES = 128;
     constexpr uint32_t WORLD_MESH_CLUSTER_MIN_TRIANGLES = WORLD_MESH_CLUSTER_TARGET_TRIANGLES * 2;
 
@@ -1149,6 +1207,8 @@ void WorldConverter::Extract3DSMeshFromVisual( zCProgMeshProto* visual, MeshVisu
             indices.emplace_back( m->WedgeList.Get( m->TriList.Get( n ).wedge[2] ).position );
         }
 
+        RepairZeroLengthVertexNormals( vertices, indices );
+
         zCMaterial* mat = m->Material;
 
         MeshInfo* mi = new MeshInfo;
@@ -1416,7 +1476,7 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
                 ExVertexStruct& vx = vertices.back();
                 XMStoreFloat3( vx.Position.toXMFLOAT3(), XMVector3TransformCoord( XMLoadFloat3( &posList[wedge.position] ), nodeTransformT ) );
                 vx.TexCoord = wedge.texUV;
-                vx.Normal = wedge.normal;
+                XMStoreFloat3( vx.Normal.toXMFLOAT3(), XMVector3Normalize( XMVector3TransformNormal( XMLoadFloat3( &wedge.normal ), nodeTransformT ) ) );
                 vx.Color = 0xFFFFFFFF;
             }
 
@@ -1426,6 +1486,8 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
                 LogWarn() << "Empty submesh (#" << i << ") on Visual " << visualName;
                 continue;
             }
+
+            RepairZeroLengthVertexNormals( vertices, indices );
 
             // Create the buffers and sort the mesh into the structure
             MeshInfo* mi = new MeshInfo;
@@ -1492,6 +1554,11 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
         meshInfo->FullMesh = wmi;
     }
 
+    if ( vertexBuffers.empty() ) {
+        bbmin = XMFLOAT3( 0.0f, 0.0f, 0.0f );
+        bbmax = XMFLOAT3( 0.0f, 0.0f, 0.0f );
+    }
+
     meshInfo->BBox.Min = bbmin;
     meshInfo->BBox.Max = bbmax;
     XMStoreFloat( &meshInfo->MeshSize, XMVector3Length( (XMLoadFloat3( &bbmin ) - XMLoadFloat3( &bbmax )) ) );
@@ -1550,6 +1617,8 @@ void WorldConverter::ExtractProgMeshProtoFromMesh( zCMesh* mesh, MeshVisualInfo*
     for ( VERTEX_INDEX i = 0; i < static_cast<VERTEX_INDEX>(vertices.size()); ++i ) {
         indices.push_back( i );
     }
+
+    RepairZeroLengthVertexNormals( vertices, indices );
 
     MeshInfo* mi = new MeshInfo;
     mi->Vertices = std::move(vertices);
@@ -1756,6 +1825,8 @@ void WorldConverter::Extract3DSMeshFromVisual2( zCProgMeshProto* visual, MeshVis
             continue;
         }
 
+        RepairZeroLengthVertexNormals( vertices, indices );
+
         // Create the buffers and sort the mesh into the structure
         MeshInfo* mi = new MeshInfo;
         mi->Vertices = std::move( vertices );
@@ -1808,7 +1879,7 @@ void WorldConverter::Extract3DSMeshFromVisual2( zCProgMeshProto* visual, MeshVis
     std::vector<unsigned int> wrappedIndices;
     std::vector<unsigned int> offsets;
 
-    if ( visual->GetNumSubmeshes() ) {
+    if ( !vertexBuffers.empty() ) {
         // Calculate fat vertexbuffer
         WorldConverter::WrapVertexBuffers( vertexBuffers, indexBuffers, wrappedVertices, wrappedIndices, offsets );
 
@@ -1829,6 +1900,9 @@ void WorldConverter::Extract3DSMeshFromVisual2( zCProgMeshProto* visual, MeshVis
         wmi->MeshIndexBuffer->Init( &wrappedIndices[0], wrappedIndices.size() * sizeof( unsigned int ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
 
         meshInfo->FullMesh = wmi;
+    } else {
+        bbmin = XMFLOAT3( 0.0f, 0.0f, 0.0f );
+        bbmax = XMFLOAT3( 0.0f, 0.0f, 0.0f );
     }
 
     meshInfo->BBox.Min = bbmin;
@@ -1861,13 +1935,19 @@ void WorldConverter::IndexVertices( ExVertexStruct* input, unsigned int numInput
     std::set<std::pair<ExVertexStruct, int>, CmpClass> vertices;
     int index = 0;
 
+    // Derive the emitted index directly from insert(): CmpClass uses an epsilon
+    // comparator (not a strict weak ordering), so find() + insert() can disagree and
+    // emit out-of-range indices >= outVertices.size().
     for ( unsigned int i = 0; i < numInputVertices; i++ ) {
-        auto it = vertices.find( std::make_pair( input[i], 0/*this value doesn't matter*/ ) );
-        if ( it != vertices.end() ) outIndices.emplace_back( it->second );
-        else {
-            vertices.insert( std::make_pair( input[i], index ) );
-            outIndices.emplace_back( index++ );
+        auto [it, inserted] = vertices.insert( std::make_pair( input[i], index ) );
+        outIndices.emplace_back( static_cast<VERTEX_INDEX>(it->second) );
+        if ( inserted ) {
+            ++index;
         }
+    }
+
+    if ( static_cast<size_t>(index) > static_cast<size_t>(std::numeric_limits<VERTEX_INDEX>::max()) + 1 ) {
+        LogError() << "IndexVertices: " << index << " unique vertices exceeds 16-bit index range";
     }
 
     // Check for overlaying triangles and throw them out
@@ -1894,24 +1974,19 @@ void WorldConverter::IndexVertices( ExVertexStruct* input, unsigned int numInput
     outVertices.clear();
     outVertices.resize( vertices.size() );
     for ( auto const& it : vertices ) {
-        if ( static_cast<size_t>(it.second) >= vertices.size() ) {
-            continue;
-        }
-
         outVertices[it.second] = it.first;
     }
 }
 
 void WorldConverter::IndexVertices( ExVertexStruct* input, unsigned int numInputVertices, std::vector<ExVertexStruct>& outVertices, std::vector<unsigned int>& outIndices ) {
     std::set<std::pair<ExVertexStruct, int>, CmpClass> vertices;
-    unsigned int index = 0;
+    int index = 0;
 
     for ( unsigned int i = 0; i < numInputVertices; i++ ) {
-        auto it = vertices.find( std::make_pair( input[i], 0/*this value doesn't matter*/ ) );
-        if ( it != vertices.end() ) outIndices.emplace_back( it->second );
-        else {
-            vertices.insert( std::make_pair( input[i], index ) );
-            outIndices.emplace_back( index++ );
+        auto [it, inserted] = vertices.insert( std::make_pair( input[i], index ) );
+        outIndices.emplace_back( static_cast<unsigned int>(it->second) );
+        if ( inserted ) {
+            ++index;
         }
     }
 

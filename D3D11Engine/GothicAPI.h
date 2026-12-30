@@ -365,6 +365,9 @@ public:
     /** Called when a visual got removed */
     void OnVisualDeleted( zCVisual* visual );
 
+    /** Called from the zCVob destructor hook after OnRemovedVob: drops entries keyed by vob address. */
+    void OnVobDestroyed( zCVob* vob );
+
     /** Called when a vob moved */
     void OnVobMoved( zCVob* vob );
 
@@ -515,6 +518,12 @@ public:
     /** Add this frame thunder poly strip */
     void AddThunderPolyStrip( zCPolyStrip* polyStrip );
 
+    /** Defers removing an expired effect vob until after zCWorld::Render. */
+    void QueueVobRemoval( zCVob* vob );
+
+    /** Executes pending removals queued during frame rendering. */
+    void FlushPendingVobRemovals();
+
     /** Returns the loaded sections */
     std::map<int, std::map<int, WorldMeshSectionInfo>>& GetWorldSections();
 
@@ -594,6 +603,9 @@ public:
 
     /** Returns wether the camera is indoor or not */
     bool IsCameraIndoor();
+
+    /** Returns whether the loaded world itself is an indoor level (mines, dungeons, ...) */
+    bool IsIndoorWorld();
 
     /** Returns gothics fps-counter */
     int GetFramesPerSecond();
@@ -1163,9 +1175,28 @@ private:
     std::set<zCPolyStrip*> PolyStripVisuals;
     std::set<zCPolyStrip*> WeaponPolyStripVisuals;
 
+    /** Unlinks and deletes any renderer tracking for a vob leaving the main world. */
+    void UnlinkVob( zCVob* vob );
+
+    /** Removes a vob from ParticleEffectVobs and DecalVobs regardless of world ownership. */
+    void UnlinkEffectVob( zCVob* vob );
+
+    /** Invalidates cached dynamic point-light shadow lists referencing vi/svi. */
+    void InvalidatePointLightShadowCaches( VobInfo* vi, SkeletalVobInfo* svi );
+
+    /** Drops a StaticMeshVisuals entry and collects affected VobMap owners for full unlinking. */
+    void DropStaticMeshVisual( zCProgMeshProto* key, std::vector<zCVob*>& orphanedVobs );
+
+    /** Unlinks vobs whose visual was deleted outside initial world loading. */
+    void UnlinkOrphanedVobs( const std::vector<zCVob*>& orphanedVobs );
+
+    /** Drops SkeletalMeshVisuals/SkeletalMeshNpcs entries extracted from a dying zCModel. */
+    void DropSkeletalVisualInfosOf( zCModel* zmodel );
+
     /** Flash Visuals */
     std::unordered_map<zCFlash*, zCVob*> FlashVisuals;
     std::vector<zCPolyStrip*> FrameThunderPolyStrips;
+    std::vector<zCVob*> PendingVobRemovals;
 
     /** Set of Materials */
     std::set<zCMaterial*> LoadedMaterials;

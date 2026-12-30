@@ -23,8 +23,8 @@ float3x3 cotangent_frame( float3 N, float3 p, float2 uv )
 	//T *= -1;
 	//B *= -1;
  
-    // construct a scale-invariant frame 
-    float invmax = rsqrt( max( dot(T,T), dot(B,B) ) );
+    // construct a scale-invariant frame (guard against collapsed/degenerate UVs)
+    float invmax = rsqrt( max( max( dot(T,T), dot(B,B) ), 1e-30f ) );
     return float3x3( T * invmax, B * invmax, N );
 }
 

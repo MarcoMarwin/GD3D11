@@ -76,11 +76,8 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	position += Input.Weights.z * mul(float4(Input.vPosition[2].xyz, 1), BT_CURR(Input.BoneIndices.z)).xyz;
 	position += Input.Weights.w * mul(float4(Input.vPosition[3].xyz, 1), BT_CURR(Input.BoneIndices.w)).xyz;
 	
-	float3 normal = float3(0, 0, 0);
-	normal += Input.Weights.x * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.x));
-	normal += Input.Weights.y * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.y));
-	normal += Input.Weights.z * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.z));
-	normal += Input.Weights.w * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.w));
+	// Gothic softskin vNormal is authored in BoneIndices.x local space only.
+	float3 normal = mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.x));
 	
 	float3 positionWorld = mul(float4(position + PI_ModelFatness * normal,1), M_World).xyz;
 	
@@ -88,7 +85,8 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vTexcoord2 = Input.vTex1;
 	Output.vTexcoord = Input.vTex1;
 	Output.vDiffuse  = PI_ModelColor;
-	Output.vNormalWS = mul(Input.vBindPoseNormal, (float3x3)M_World);
+	float3 normalWS = mul(normal, (float3x3)M_World);
+	Output.vNormalWS = (dot(normalWS, normalWS) > 1e-12f) ? normalize(normalWS) : float3(0.0f, 1.0f, 0.0f);
 
 	
 	return Output;

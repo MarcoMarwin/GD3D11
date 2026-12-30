@@ -144,7 +144,13 @@ XRESULT D3D11Texture::Init( const std::string& file ) {
             LogError() << "Failed to load texture from VDFS: " << file;
             return XR_FAILED;
         }
-        fileData.resize( vdfsFile->Size() );
+        const long fileSize = vdfsFile->Size();
+        if ( fileSize <= 0 ) {
+            vdfsFile->Close();
+            LogError() << "Failed to load empty or invalid texture from VDFS: " << file;
+            return XR_FAILED;
+        }
+        fileData.resize( static_cast<size_t>(fileSize) );
         vdfsFile->Read( fileData.data(), fileData.size() );
         vdfsFile->Close();
 
@@ -480,8 +486,41 @@ XRESULT D3D11Texture::GenerateMipMaps() {
         return XR_FAILED;
     }
 
+    D3D11_TEXTURE2D_DESC desc = {};
+    Texture->GetDesc( &desc );
+    // Block-compressed formats cannot be bound as RTV / used with GenerateMips.
+    switch ( desc.Format ) {
+    case DXGI_FORMAT_BC1_TYPELESS:
+    case DXGI_FORMAT_BC1_UNORM:
+    case DXGI_FORMAT_BC1_UNORM_SRGB:
+    case DXGI_FORMAT_BC2_TYPELESS:
+    case DXGI_FORMAT_BC2_UNORM:
+    case DXGI_FORMAT_BC2_UNORM_SRGB:
+    case DXGI_FORMAT_BC3_TYPELESS:
+    case DXGI_FORMAT_BC3_UNORM:
+    case DXGI_FORMAT_BC3_UNORM_SRGB:
+    case DXGI_FORMAT_BC4_TYPELESS:
+    case DXGI_FORMAT_BC4_UNORM:
+    case DXGI_FORMAT_BC4_SNORM:
+    case DXGI_FORMAT_BC5_TYPELESS:
+    case DXGI_FORMAT_BC5_UNORM:
+    case DXGI_FORMAT_BC5_SNORM:
+    case DXGI_FORMAT_BC6H_TYPELESS:
+    case DXGI_FORMAT_BC6H_UF16:
+    case DXGI_FORMAT_BC6H_SF16:
+    case DXGI_FORMAT_BC7_TYPELESS:
+    case DXGI_FORMAT_BC7_UNORM:
+    case DXGI_FORMAT_BC7_UNORM_SRGB:
+        return XR_FAILED;
+    default:
+        break;
+    }
+
     std::unique_ptr<RenderToTextureBuffer> b = std::make_unique<RenderToTextureBuffer>( engine->GetDevice().Get(), TextureSize.x, TextureSize.y,
-        DXGI_FORMAT_ENGINE_DEFAULT, nullptr, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, MipMapCount );
+        desc.Format, nullptr, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, MipMapCount );
+    if ( !b || !b->GetTexture() || !b->GetShaderResView() ) {
+        return XR_FAILED;
+    }
 
     // Copy the main image
     engine->GetContext()->CopySubresourceRegion( b->GetTexture().Get(), 0, 0, 0, 0, Texture.Get(), 0, nullptr );

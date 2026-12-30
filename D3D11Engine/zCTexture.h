@@ -143,6 +143,7 @@ public:
 
             // Cache the texture, overwrite priority if wanted.
             zCResourceManager::GetResourceManager()->CacheIn( this, zCTextureCacheHack::ForceCacheIn ? -1 : priority );
+            Engine::GAPI->SetBoundTexture( 7, nullptr );
         }
 
         MyDirectDrawSurface7* surface = GetSurface();

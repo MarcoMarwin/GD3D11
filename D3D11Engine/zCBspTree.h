@@ -74,11 +74,14 @@ public:
         if ( Engine::GAPI->GetLoadedWorldInfo()->CustomWorldLoaded ) {
             zCBspBase* base = reinterpret_cast<zCBspBase*>(thisptr);
             BspInfo* newNode = Engine::GAPI->GetNewBspNode( base );
+            if ( !newNode || newNode->NodePolygons.empty() ) {
+                return HookedFunctions::OriginalFunctions.original_zCBspBaseCheckRayAgainstPolysNearestHit( thisptr, start, end, intersection );
+            }
 
             zCPolygon** polysOld = base->PolyList;
             int numPolysOld = base->NumPolys;
 
-            base->PolyList = &newNode->NodePolygons[0];
+            base->PolyList = newNode->NodePolygons.data();
             base->NumPolys = newNode->NodePolygons.size();
 
             // Call original function
@@ -109,11 +112,14 @@ public:
 
             zCBspBase* base = reinterpret_cast<zCBspBase*>(thisptr);
             BspInfo* newNode = Engine::GAPI->GetNewBspNode( base );
+            if ( !newNode || newNode->NodePolygons.empty() ) {
+                return HookedFunctions::OriginalFunctions.original_zCBspBaseCheckRayAgainstPolysCache( thisptr, start, end, intersection );
+            }
 
             zCPolygon** polysOld = base->PolyList;
             int numPolysOld = base->NumPolys;
 
-            base->PolyList = &newNode->NodePolygons[0];
+            base->PolyList = newNode->NodePolygons.data();
             base->NumPolys = newNode->NodePolygons.size();
 
             // Call original function
@@ -140,11 +146,14 @@ public:
         if ( Engine::GAPI->GetLoadedWorldInfo()->CustomWorldLoaded ) {
             zCBspBase* base = reinterpret_cast<zCBspBase*>(thisptr);
             BspInfo* newNode = Engine::GAPI->GetNewBspNode( base );
+            if ( !newNode || newNode->NodePolygons.empty() ) {
+                return HookedFunctions::OriginalFunctions.original_zCBspBaseCheckRayAgainstPolys( thisptr, start, end, intersection );
+            }
 
             zCPolygon** polysOld = base->PolyList;
             int numPolysOld = base->NumPolys;
 
-            base->PolyList = &newNode->NodePolygons[0];
+            base->PolyList = newNode->NodePolygons.data();
             base->NumPolys = newNode->NodePolygons.size();
 
             // Call original function

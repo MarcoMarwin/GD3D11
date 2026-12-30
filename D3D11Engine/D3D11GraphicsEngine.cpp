@@ -618,7 +618,8 @@ namespace
         wmcb.WM_AnimateWater = rendererSettings.GetEffectiveWaterAnimation() ? 1.0f : 0.0f;
         wmcb.WM_CoveragePass = 0.0f;
         if ( ShoreField* shoreField = Engine::GAPI->GetShoreField() ) {
-            wmcb.WM_ShoreFieldState = wmcb.WM_AnimateWater;
+            // Keep ShoreField bound independently so always-on FFT waves retain clean shoreline masking.
+            wmcb.WM_ShoreFieldState = 1.0f;
             wmcb.WM_ShoreFieldMapping = shoreField->GetMapping();
         } else {
             wmcb.WM_ShoreFieldState = 0.0f;
@@ -731,8 +732,10 @@ namespace
         }
 
         zColor materialColor( material->GetColor() );
+        // Material color contributes ALPHA only (ZenGin base stage: rgbGen=VERTEX / alphaGen=FACTOR).
+        // Multiplying RGB in darkens/vanishes dark-tinted additive surfaces such as Gothic 1's magic barrier.
         return materialColor.bgra.alpha < 255
-            ? materialColor.ToFloat4()
+            ? float4( 1.0f, 1.0f, 1.0f, materialColor.bgra.alpha * (1.0f / 255.0f) )
             : defaultFactor;
     }
 
@@ -2708,11 +2711,12 @@ XRESULT D3D11GraphicsEngine::OnResize( INT2 newSize ) {
     DepthStencilBuffer.reset();
 
     UINT scflags = m_flipWithTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-    if ( frameLatencyWaitableObject ) {
+    const bool creatingSwapChain = !SwapChain.Get();
+    if ( creatingSwapChain && frameLatencyWaitableObject ) {
         CloseHandle( frameLatencyWaitableObject );
         frameLatencyWaitableObject = nullptr;
+        m_ConfiguredMaximumFrameLatency = 0;
     }
-    m_ConfiguredMaximumFrameLatency = 0;
 
     static UINT lastSwapchainFlags = scflags;
 
@@ -2829,29 +2833,14 @@ XRESULT D3D11GraphicsEngine::OnResize( INT2 newSize ) {
         }
     }
 
-    if ( m_lowlatency ) {
+    if ( m_lowlatency && ( creatingSwapChain || !frameLatencyWaitableObject ) ) {
         wrl::ComPtr<IDXGISwapChain2> swapChain2;
         if ( SUCCEEDED( SwapChain.As( &swapChain2 ) )
             && SUCCEEDED( swapChain2->SetMaximumFrameLatency( 1 ) ) ) {
             m_ConfiguredMaximumFrameLatency = 1;
             frameLatencyWaitableObject = swapChain2->GetFrameLatencyWaitableObject();
         }
-        if ( frameLatencyWaitableObject ) {
-            ZoneScopedN( "OnResize::frameLatencyWaitableObject" );
-            DWORD waitResult = WAIT_IO_COMPLETION;
-            while ( waitResult == WAIT_IO_COMPLETION ) {
-                waitResult = WaitForSingleObjectEx( frameLatencyWaitableObject, INFINITE, true );
-            }
-            if ( waitResult == WAIT_FAILED ) {
-                LogError() << "Frame-latency wait failed during resize. GetLastError: " << GetLastError();
-                m_lowlatency = false;
-                Engine::GAPI->GetRendererState().RendererSettings.LowLatency = false;
-            } else if ( waitResult != WAIT_OBJECT_0 ) {
-                LogWarn() << "Unexpected frame-latency wait result during resize: " << waitResult;
-                m_lowlatency = false;
-                Engine::GAPI->GetRendererState().RendererSettings.LowLatency = false;
-            }
-        } else {
+        if ( !frameLatencyWaitableObject ) {
             LogWarn() << "Low-latency waitable object is unavailable; using regular borderless mode.";
             m_lowlatency = false;
             Engine::GAPI->GetRendererState().RendererSettings.LowLatency = false;
@@ -2926,7 +2915,7 @@ void D3D11GraphicsEngine::WaitForTransientPoolFence( Microsoft::WRL::ComPtr<ID3D
     }
 
     BOOL signaled = FALSE;
-    while ( GetContext()->GetData( fence.Get(), &signaled, sizeof( signaled ), 0 ) != S_OK ) {
+    while ( GetContext()->GetData( fence.Get(), &signaled, sizeof( signaled ), 0 ) == S_FALSE ) {
         Sleep( 0 );
     }
 
@@ -3093,6 +3082,8 @@ void D3D11GraphicsEngine::WaitForFrameLatencyWaitable() {
     }
     if ( waitResult == WAIT_FAILED ) {
         LogError() << "Frame-latency wait failed. GetLastError: " << GetLastError();
+        CloseHandle( frameLatencyWaitableObject );
+        frameLatencyWaitableObject = nullptr;
         m_lowlatency = false;
         if ( Engine::GAPI ) {
             Engine::GAPI->GetRendererState().RendererSettings.LowLatency = false;
@@ -5567,7 +5558,9 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
         void* lastBatchTex = nullptr;
         float lastMaterialClassMarker = 999.0f;
         auto lastSwitches = graphicsState.FF_GSwitches;
-        void* lastPs = nullptr;
+        void* lastPs = (isShadowPass && (graphicsState.FF_GSwitches & GSWITCH_LINEAR_DEPTH) != 0)
+            ? ActivePS.get()
+            : nullptr;
 
         // otherwise shadows of streetlamps are not accurate
         const bool needsAlphaTesting = isShadowPass || isZPrepass;
@@ -5605,9 +5598,17 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                         lastPs = ActivePS.get();
                     }
                 } else if ( lastPs != nullptr ) {
-                    ActivePS = nullptr;
-                    lastPs = nullptr;
-                    D3D11PipelineStateCache::SetPixelShader( GetContext().Get(), nullptr );
+                    if ( (graphicsState.FF_GSwitches & GSWITCH_LINEAR_DEPTH) != 0 ) {
+                        SetActivePixelShader( PShaderID::PS_LinDepth );
+                        if ( ActivePS.get() != lastPs ) {
+                            ActivePS->Apply();
+                            lastPs = ActivePS.get();
+                        }
+                    } else {
+                        ActivePS = nullptr;
+                        lastPs = nullptr;
+                        D3D11PipelineStateCache::SetPixelShader( GetContext().Get(), nullptr );
+                    }
                 }
             } else if ( wantShader && batch.texture
                 && (batch.texture != lastBatchTex
@@ -5633,7 +5634,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
 
                 if ( lastSwitches != graphicsState.FF_GSwitches ) {
                     lastSwitches = graphicsState.FF_GSwitches;
-                    cbFFPipelineConstantBuffer.Update( &lastSwitches ).Bind();
+                    cbFFPipelineConstantBuffer.Update( &graphicsState ).Bind();
                     UpdateRenderStates();
                 }
             }
@@ -7135,6 +7136,61 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
         };
     });
 
+    if ( fsr3UpscalingActive ) {
+        // Overwrite velocity under water pixels with the water surface's own camera motion
+        // vectors so FSR3 matches the post-water depth buffer instead of seabed/sky velocity.
+        graph.AddPass( RG_PASS_NAME( "Water Velocity" ), [&]( RGBuilder& builder, RenderPass& pass ) {
+            builder.Read( velocityBufferHandle );
+            builder.Write( velocityBufferHandle );
+            builder.Read( waterCoverageResource );
+
+            pass.m_executeCallback = [this, velocityBufferHandle, waterCoverageResource,
+                                      skyCurrentInvViewProj, skyPreviousViewProj,
+                                      skyJitterOffset]( const RenderGraph& graph ) {
+                if ( FrameWaterSurfaces.empty() ) {
+                    return;
+                }
+                TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Water Velocity" );
+                auto* velocityBuffer = graph.GetPhysicalTexture( velocityBufferHandle );
+                auto* waterCoverage = graph.GetPhysicalTexture( waterCoverageResource );
+                auto skyVelocityPS = GetShaderManager().GetPShader( PShaderID::PS_PFX_SkyVelocity );
+                if ( !velocityBuffer || !waterCoverage || !skyVelocityPS ) {
+                    return;
+                }
+
+                SetDefaultStates();
+                Engine::GAPI->GetRendererState().DepthState.DepthBufferEnabled = false;
+                Engine::GAPI->GetRendererState().DepthState.DepthWriteEnabled = false;
+                Engine::GAPI->GetRendererState().DepthState.SetDirty();
+                UpdateRenderStates();
+                SetViewport( ViewportInfo( 0, 0, GetResolution() ) );
+                GetContext()->OMSetRenderTargets(
+                    1, velocityBuffer->GetRenderTargetView().GetAddressOf(), nullptr );
+
+                SkyVelocityConstantBuffer constants = {};
+                constants.InvViewProj = skyCurrentInvViewProj;
+                constants.PrevViewProj = skyPreviousViewProj;
+                constants.JitterOffset = skyJitterOffset;
+                constants.Padding = XMFLOAT2( 1.0f, 0.0f );
+
+                GetShaderManager().GetVShader( VShaderID::VS_PFX )->Apply();
+                skyVelocityPS->Apply();
+                skyVelocityPS->GetBuffer( "SkyVelocityConstants" ).Update( &constants ).Bind();
+
+                ID3D11ShaderResourceView* srvs[2] = {
+                    GetDepthBuffer()->GetShaderResView().Get(),
+                    waterCoverage->GetShaderResView().Get()
+                };
+                GetContext()->PSSetShaderResources( 0, 2, srvs );
+                PfxRenderer->DrawFullScreenQuad();
+
+                ID3D11ShaderResourceView* nullSRVs[2] = {};
+                GetContext()->PSSetShaderResources( 0, 2, nullSRVs );
+                SetDefaultStates();
+            };
+        } );
+    }
+
     if ( renderWetGroundPass ) {
       graph.AddPass( RG_PASS_NAME("Wet Ground SSR"), [&]( RGBuilder& builder, RenderPass& pass )
       {
@@ -8066,13 +8122,17 @@ XRESULT D3D11GraphicsEngine::DrawMeshInfoListAlphablended( const std::vector<std
                 }
             }
 
-            const float transparentWorldMeshDayBrightnessMax = std::lerp( 1.00f, 0.50f, transparentWorldMeshRainFactor );
+            // Keep additive emissive surfaces (e.g. Gothic 1's magic barrier dome, fire/magic glow)
+            // luminous at night instead of dimming them down to 10% brightness / 50% alpha.
+            if ( meshKey.Material->GetAlphaFunc() != zMAT_ALPHA_FUNC_ADD ) {
+                const float transparentWorldMeshDayBrightnessMax = std::lerp( 1.00f, 0.50f, transparentWorldMeshRainFactor );
                 const float transparentWorldMeshBrightness = std::lerp( 0.10f, transparentWorldMeshDayBrightnessMax, transparentWorldMeshDaylightFactor );
                 const float transparentWorldMeshAlpha = std::lerp( 0.50f, 1.00f, transparentWorldMeshDaylightFactor );
                 ffdata.textureFactor.x *= transparentWorldMeshBrightness;
                 ffdata.textureFactor.y *= transparentWorldMeshBrightness;
                 ffdata.textureFactor.z *= transparentWorldMeshBrightness;
                 ffdata.textureFactor.w *= transparentWorldMeshAlpha;
+            }
             if ( !texture || texture->CacheIn( 0.6f ) != zRES_CACHED_IN ) {
                 // Draw what? black? :)
                 continue;
@@ -8692,7 +8752,9 @@ bool D3D11GraphicsEngine::PrepareOceanTessellation( ConstantBufferAllocation& ou
     const bool isOutdoor = Engine::GAPI->GetLoadedWorldInfo()
         && Engine::GAPI->GetLoadedWorldInfo()->BspTree
         && Engine::GAPI->GetLoadedWorldInfo()->BspTree->GetBspTreeMode() == zBSP_MODE_OUTDOOR;
+    const auto& rendererSettings = Engine::GAPI->GetRendererState().RendererSettings;
     if ( !isOutdoor || FeatureLevel10Compatibility || !Ocean || !Ocean->Ready()
+        || !rendererSettings.GetEffectiveWaterAnimation()
         || !ShaderManager->GetVShader( VShaderID::VS_OceanTess )
         || !ShaderManager->GetHDShader( HDShaderID::HD_OceanTess ) ) {
         return false;
@@ -8897,27 +8959,61 @@ void D3D11GraphicsEngine::PrepareWaterZPrepass( ID3D11RenderTargetView* waterCov
 
     if ( regularWaterDrawCount > 0 && useWaterMDI ) {
         bool tessBound = false;
-        for ( const WaterTextureBatch& batch : m_WaterBatches ) {
-            const bool wantTess = oceanTessEnabled && GothicAPI::IsOceanWaterTexture( batch.texture );
-            if ( wantTess != tessBound ) {
-                if ( wantTess ) BindOceanTessellation( oceanTessAlloc, oceanShoreSrv );
-                else UnbindOceanTessellation();
-                tessBound = wantTess;
+        bool currentColorWrites = writeWaterCoverage;
+        // Draw waterfalls first (depth only, no WaterCoverage) so they win the depth test
+        // deterministically over any pond/lake behind them, letting LowClouds composite over them.
+        for ( int pass = 0; pass < 2; ++pass ) {
+            const bool waterfallPass = (pass == 0);
+            for ( const WaterTextureBatch& batch : m_WaterBatches ) {
+                const bool isWaterfall = IsWaterfallWaterTexture( batch.texture );
+                if ( isWaterfall != waterfallPass ) {
+                    continue;
+                }
+                const bool writeBatchCoverage = writeWaterCoverage && !isWaterfall;
+                if ( writeBatchCoverage != currentColorWrites ) {
+                    Engine::GAPI->GetRendererState().BlendState.ColorWritesEnabled = writeBatchCoverage;
+                    Engine::GAPI->GetRendererState().BlendState.SetDirty();
+                    UpdateRenderStates();
+                    currentColorWrites = writeBatchCoverage;
+                }
+                const bool wantTess = oceanTessEnabled && GothicAPI::IsOceanWaterTexture( batch.texture );
+                if ( wantTess != tessBound ) {
+                    if ( wantTess ) BindOceanTessellation( oceanTessAlloc, oceanShoreSrv );
+                    else UnbindOceanTessellation();
+                    tessBound = wantTess;
+                }
+                DrawMultiIndexedInstancedIndirect( Context.Get(),
+                    batch.drawCount,
+                    WaterIndirectBuffer->GetIndirectBuffer().Get(),
+                    batch.argsOffset * argStride, argStride );
             }
-            DrawMultiIndexedInstancedIndirect( Context.Get(),
-                batch.drawCount,
-                WaterIndirectBuffer->GetIndirectBuffer().Get(),
-                batch.argsOffset * argStride, argStride );
         }
         if ( tessBound ) {
             UnbindOceanTessellation();
         }
     } else if ( regularWaterDrawCount > 0 ) {
-        // FL10 fallback: direct DrawIndexed per mesh
-        for ( unsigned int i = 0; i < regularWaterDrawCount; ++i ) {
-            const auto& args = m_WaterDrawArgs[i];
-            DrawVertexBufferIndexedUINT( nullptr, nullptr,
-                args.IndexCountPerInstance, args.StartIndexLocation );
+        // FL10 fallback: direct DrawIndexed per mesh (waterfalls first for deterministic coverage)
+        bool currentColorWrites = writeWaterCoverage;
+        for ( int pass = 0; pass < 2; ++pass ) {
+            const bool waterfallPass = (pass == 0);
+            for ( const WaterTextureBatch& batch : m_WaterBatches ) {
+                const bool isWaterfall = IsWaterfallWaterTexture( batch.texture );
+                if ( isWaterfall != waterfallPass ) {
+                    continue;
+                }
+                const bool writeBatchCoverage = writeWaterCoverage && !isWaterfall;
+                if ( writeBatchCoverage != currentColorWrites ) {
+                    Engine::GAPI->GetRendererState().BlendState.ColorWritesEnabled = writeBatchCoverage;
+                    Engine::GAPI->GetRendererState().BlendState.SetDirty();
+                    UpdateRenderStates();
+                    currentColorWrites = writeBatchCoverage;
+                }
+                for ( unsigned int i = 0; i < batch.drawCount; ++i ) {
+                    const auto& args = m_WaterDrawArgs[batch.argsOffset + i];
+                    DrawVertexBufferIndexedUINT( nullptr, nullptr,
+                        args.IndexCountPerInstance, args.StartIndexLocation );
+                }
+            }
         }
     }
 
@@ -9308,6 +9404,16 @@ void XM_CALLCONV D3D11GraphicsEngine::DrawWorldAround(
                 DrawVertexBufferIndexed( mesh->MeshVertexBuffer,
                     GetShadowAwareIndexBuffer( mesh, isAlpha ),
                     GetShadowAwareIndexCount( mesh, isAlpha ) );
+            }
+
+            if ( drawVobCasters && (!renderedVobs || renderedVobs->empty()) ) {
+                Frustum f;
+                f.BuildCubemapFace( position, range, 0 );
+                std::vector<WorldMeshSectionInfo*> sections = {};
+                Engine::GAPI->CollectVisibleSections( sections, &f, true );
+                for ( auto* section : sections ) {
+                    drawnSections.emplace_back( section );
+                }
             }
         } else {
             Frustum f;
@@ -9741,6 +9847,16 @@ void XM_CALLCONV D3D11GraphicsEngine::DrawWorldAround_Layered(
                     GetShadowAwareIndexBuffer( mesh, isAlpha ),
                     GetShadowAwareIndexCount( mesh, isAlpha ),
                     6 );
+            }
+
+            if ( drawVobCasters && (!renderedVobs || renderedVobs->empty()) ) {
+                Frustum f;
+                f.BuildCubemapFace( position, range, 0 );
+                std::vector<WorldMeshSectionInfo*> sections = {};
+                Engine::GAPI->CollectVisibleSections( sections, &f, true );
+                for ( auto* section : sections ) {
+                    drawnSections.emplace_back( section );
+                }
             }
         } else {
             Frustum f;
@@ -11926,6 +12042,9 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                                     lastSnowMatGroup = isSnowMatGroup;
                                     lastMatInfo = info;
                                 }
+                            } else if ( isZPrepass && ActivePS ) {
+                                ActivePS = nullptr;
+                                D3D11PipelineStateCache::SetPixelShader( GetContext().Get(), nullptr );
                             }
                         }
                     }
@@ -12378,6 +12497,9 @@ XRESULT D3D11GraphicsEngine::DrawPolyStrips( bool noTextures ) {
 
     // Setup renderstates
     Engine::GAPI->GetRendererState().RasterizerState.CullMode = GothicRasterizerStateInfo::CM_CULL_NONE;
+    // Barrier lightning bolts sit on the magicfrontier sky sphere beyond our far plane;
+    // keep depth clipping off so bolts crossing the far plane are clamped rather than sliced.
+    Engine::GAPI->GetRendererState().RasterizerState.DepthClipEnable = false;
     Engine::GAPI->GetRendererState().RasterizerState.SetDirty();
 
     XMMATRIX view = Engine::GAPI->GetViewMatrixXM();
@@ -12506,6 +12628,20 @@ XRESULT D3D11GraphicsEngine::DrawSky() {
         return XR_FAILED;
     }
     sky->RenderSky();
+
+    // Indoor levels (mines, dungeons, ...) have no sky: ZenGin runs them with a zCSkyControler_Indoor,
+    // which draws nothing at all. Skip outdoor cubemap capture, sky dome, and barrier rendering so gaps
+    // in indoor geometry stay unlit instead of showing an outdoor sky. RenderSky() above still keeps
+    // atmosphere constants current.
+    if ( Engine::GAPI->IsIndoorWorld() ) {
+        if ( m_SkyCubemapWasActive ) {
+            ClearDynamicSkyCubemap();
+        }
+        if ( m_WorldCubemapWasActive ) {
+            RenderDynamicWorldCubemap();
+        }
+        return XR_SUCCESS;
+    }
 
     // Render dynamic 360-degree sky cubemap (water) and dynamic world cubemap (strictly for puddles in rain)
     RenderDynamicSkyCubemap();
@@ -12653,22 +12789,30 @@ XRESULT D3D11GraphicsEngine::DrawSky() {
 
     if ( sky->GetSkyDome() ) sky->GetSkyDome()->DrawMesh();
 
-    #if defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F)
-    {
+    // Draw magic barrier (and any mod sky override) after the atmospheric dome via virtual RenderSkyPre.
+    if ( outdoorSky && outdoorSky->HasDerivedRenderSkyPre() && outdoorSky->WantsBarrierRender() ) {
+        const auto oldBarrierStage = rendererState.RendererInfo.RenderStage;
+        rendererState.RendererInfo.RenderStage = STAGE_DRAW_SKY;
+
         SetDefaultStates();
+        rendererState.DepthState.DepthBufferEnabled = true;
         rendererState.DepthState.DepthWriteEnabled = false;
+        rendererState.DepthState.DepthBufferCompareFunc = GothicDepthBufferStateInfo::CF_COMPARISON_GREATER_EQUAL;
         rendererState.DepthState.SetDirty();
+        rendererState.RasterizerState.CullMode = GothicRasterizerStateInfo::CM_CULL_BACK;
+        rendererState.RasterizerState.SetDirty();
         UpdateRenderStates();
 
-        // Draw barrier after sky
-        if ( outdoorSky ) {
-            reinterpret_cast<void( __fastcall* )(zCSkyController_Outdoor*)>(0x632140)(outdoorSky);
+        {
+            zCSkyController_Outdoor::ScopedBarrierRender barrierScope;
+            outdoorSky->RenderSkyPre();
         }
+        rendererState.RendererInfo.RenderStage = oldBarrierStage;
+
         Engine::GAPI->SetFarPlane(
             rendererState.RendererSettings.SectionDrawRadius *
             WORLD_SECTION_SIZE );
     }
-    #endif
 
     return XR_SUCCESS;
 }
@@ -12694,15 +12838,24 @@ void D3D11GraphicsEngine::CreateDynamicSkyCubemapResources() {
         SetDebugName( DynamicSkyCubemap->GetTexture().Get(), "Dynamic Sky Cubemap" );
         LogInfo() << "Dynamic Sky Cubemap initialized (128x128 R11G11B10_FLOAT TextureCube).";
 
-        const float blackColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-        for ( int face = 0; face < 6; ++face ) {
-            if ( DynamicSkyCubemap->GetRTVCubemapFace( face ) ) {
-                GetContext()->ClearRenderTargetView(
-                    DynamicSkyCubemap->GetRTVCubemapFace( face ).Get(), blackColor );
-            }
-        }
+        ClearDynamicSkyCubemap();
     } else {
         LogError() << "Failed to create Dynamic Sky Cubemap resources!";
+    }
+}
+
+/** Clears all 6 faces of DynamicSkyCubemap to black and marks it inactive */
+void D3D11GraphicsEngine::ClearDynamicSkyCubemap() {
+    m_SkyCubemapWasActive = false;
+    if ( !DynamicSkyCubemap || !Context ) {
+        return;
+    }
+    const float blackColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    for ( int face = 0; face < 6; ++face ) {
+        if ( DynamicSkyCubemap->GetRTVCubemapFace( face ) ) {
+            Context->ClearRenderTargetView(
+                DynamicSkyCubemap->GetRTVCubemapFace( face ).Get(), blackColor );
+        }
     }
 }
 
@@ -12721,6 +12874,7 @@ void D3D11GraphicsEngine::RenderDynamicSkyCubemap() {
         return;
 
     auto _ = RecordGraphicsEvent( GE_NAME("RenderDynamicSkyCubemap") );
+    m_SkyCubemapWasActive = true;
 
     // Save previous OM and RS states
     ID3D11RenderTargetView* oldRTV = nullptr;
@@ -13316,7 +13470,8 @@ bool D3D11GraphicsEngine::AreRainPuddlesActive() const {
     const auto& rendererState = Engine::GAPI->GetRendererState();
     const float puddleAccum = Engine::GAPI->GetPuddleAccumulation();
     const float puddleThreshold = (Engine::GAPI->GetSnowAccumulation() > 0.01f) ? 0.06f : 0.18f;
-    return ( puddleAccum > puddleThreshold )
+    return !Engine::GAPI->IsIndoorWorld()
+        && ( puddleAccum > puddleThreshold )
         && rendererState.RendererSettings.GetEffectiveRain()
         && rendererState.RendererSettings.GetEffectiveRainPuddles();
 }
