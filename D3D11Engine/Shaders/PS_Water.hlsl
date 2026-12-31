@@ -18,7 +18,7 @@ cbuffer RefractionInfo : register(b2)
     float RI_Time;
     float RI_Pad1;
     float3 RI_CameraPosition;
-    float RI_CloudBaseHeight;
+    float RI_Pad2;
     float4x4 RI_ViewProj;
     float4x4 RI_InvViewProj;
 };
@@ -1272,29 +1272,31 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     float legacyLakeMix = 0.0f;
     float stormCloud = saturate((AC_CloudOvercastWeight - 0.30f) / 0.60f) * (1.0f - saturate(AC_SnowWeight));
     float stormBoost = saturate(max(AC_LiquidRainWeight, stormCloud * 0.45f));
-    // Blend FFT ocean waves in open water smoothly into our ShoreField coast surf,
-    // and add high-frequency low-amplitude wind ripples on flat inland lakes/rivers.
+    // Blend FFT ocean waves in open water smoothly into our ShoreField coast surf (even when
+    // 3D Ocean Waves/swell/foam are disabled, keep the calmed ocean FFT normals so the flat sea
+    // still looks like ocean water); inland lakes/rivers use the gentler short-cascade ripples.
     [branch] if (isOcean && OI_Ready > 0.5f)
     {
         float2 oceanWeights = OceanShoreWeights(coast.depth, coast.distance);
         if (oceanWeights.x > 0.001f || oceanWeights.y > 0.001f)
         {
-            OceanSurfaceSample oceanSample = OceanEvaluate(Input.vWorldPosition.xz, oceanFootprintM, oceanWeights, OI_Drift);
+            const float oceanNormalFootprintM = max(oceanFootprintM * 1.25f, 0.055f);
+            OceanSurfaceSample oceanSample = OceanEvaluate(Input.vWorldPosition.xz, oceanNormalFootprintM, oceanWeights, OI_Drift);
             float flatness = smoothstep(0.64278761f, 0.77714596f, waterGeometryUp);
             float oceanBlend = saturate(max(oceanWeights.x, oceanWeights.y * 0.85f)) * flatness;
-            // Stronger, clearly readable wave amplitude up close, keeping natural swell visible in the distance
-            // while still protecting against sub-pixel shimmer at grazing angles and coarse FSR 3 footprints.
-            float distanceCalm = lerp(1.0f, 0.72f, smoothstep(8000.0f, 35000.0f, waterViewDistance));
-            float grazingCalm = lerp(0.58f, 1.0f, smoothstep(0.02f, 0.22f, abs(viewDirection.y)));
-            float footprintCalm = 1.0f / (1.0f + max(oceanFootprintM - 0.04f, 0.0f) * 0.65f);
-            float oceanSlopeGain = lerp(1.80f, 2.05f, stormBoost) * distanceCalm * grazingCalm * footprintCalm;
+            // Balanced wave readability up close with calmer high-frequency slopes at grazing angles,
+            // mid/far distance, and coarse FSR 3 Performance footprints so reflections stay clean in SMAA & FSR 3.
+            float distanceCalm = lerp(1.0f, 0.62f, smoothstep(7000.0f, 30000.0f, waterViewDistance));
+            float grazingCalm = lerp(0.50f, 1.0f, smoothstep(0.02f, 0.24f, abs(viewDirection.y)));
+            float footprintCalm = 1.0f / (1.0f + max(oceanNormalFootprintM - 0.045f, 0.0f) * 0.85f);
+            float oceanSlopeGain = lerp(1.32f, 1.56f, stormBoost) * distanceCalm * grazingCalm * footprintCalm;
             float3 fftNormal = normalize(float3(
                 -oceanSample.slope.x * oceanSlopeGain + waterRainNormalDistortion.x,
                 1.0f,
                 -oceanSample.slope.y * oceanSlopeGain + waterRainNormalDistortion.y));
             float3 fftWithSwell = normalize(fftNormal / max(fftNormal.y, 0.25f) + swell);
             wf = normalize(lerp(wf, fftWithSwell, oceanBlend));
-            ws = normalize(lerp(ws, fftWithSwell, oceanBlend * 0.80f));
+            ws = normalize(lerp(ws, fftWithSwell, oceanBlend * 0.95f));
         }
     }
     else
@@ -1334,8 +1336,8 @@ PS_OUTPUT PSMain(PS_INPUT Input)
 
     // Use the exact same wave-normal smoothing for BOTH LowClouds/sky and world/VOB SSR
     // so cloud and geometry reflections deform and flatten identically with distance.
-    float normalSmooth = 0.34f + 0.18f * SmootherStep01(saturate((waterViewDistance - 1500.0f) / 12000.0f));
-    float oceanDistanceSmoothAmount = 0.21f;
+    float normalSmooth = 0.42f + 0.18f * SmootherStep01(saturate((waterViewDistance - 1500.0f) / 12000.0f));
+    float oceanDistanceSmoothAmount = 0.24f;
     float oceanDistanceSmooth = oceanDistanceSmoothAmount
         * SmootherStep01(saturate((waterViewDistance - 3500.0f) / 24000.0f));
     normalSmooth = saturate(normalSmooth + oceanMask * oceanDistanceSmooth);
@@ -1464,19 +1466,8 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     float skyValid = skyClearPath * skyOnScreenWeight * farSkyUnoccluded;
     float skyOffscreenValid = skyClearPath * (1.0f - skyOnScreenWeight * farSkyUnoccluded);
 
-    static const float2 cloudOffsets[5] = {
-        float2( 0.0f,  0.0f),
-        float2( 1.0f,  0.0f),
-        float2(-1.0f,  0.0f),
-        float2( 0.0f,  1.0f),
-        float2( 0.0f, -1.0f)
-    };
-    static const float cloudWeights[5] = {
-        0.36f,
-        0.16f, 0.16f, 0.16f, 0.16f
-    };
-
     float3 liveSky = fallback;
+    float effectiveCloudAlpha = 0.0f;
     [branch]
     if (skyValid > 0.001f)
     {
@@ -1498,95 +1489,41 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             float compressedLuma = 1.10f + (liveSkyLuma - 1.10f) / (1.0f + (liveSkyLuma - 1.10f) * 1.40f);
             liveSky *= compressedLuma / liveSkyLuma;
         }
-    }
-    float3 resolvedSkyBase = lerp(offscreenFallback, liveSky, skyValid);
 
-    // Sample LowClouds along the 3D cloud-layer intersection (as in Build 398) even when
-    // skyInfPos goes off the top of the screen or the camera rises in altitude, without ever
-    // letting foreground geometry hits feed back into skyOccluded.
-    float4 rawClouds = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    float cloudSampleOpacity = 0.0f;
-    bool hasValidClouds = false;
-    [branch]
-    if (skyClearPath > 0.001f)
-    {
-        float lcHeightScale = max(0.35f, AC_LowCloudHeightScale);
-        float lcDistScale = max(0.45f, AC_LowCloudDistanceScale);
-        float cloudLayerY = RI_CloudBaseHeight + 2600.0f * lcHeightScale;
-        float cloudDeltaY = max(cloudLayerY - Input.vWorldPosition.y, 1200.0f * lcHeightScale);
-        float maxCloudRayDist = 84000.0f * lcDistScale;
-        float tCloud = min(cloudDeltaY / max(skyDir.y, 0.002f), maxCloudRayDist);
-        float hitCamDist = length((Input.vWorldPosition + skyDir * tCloud) - RI_CameraPosition);
-        float horizonFactor = saturate(max(hitCamDist - 16000.0f * lcDistScale, 0.0f) / (68000.0f * lcDistScale));
-        float dropAtHit = horizonFactor * horizonFactor * 4200.0f * lcHeightScale;
-        float droppedLayerY = max(cloudLayerY - dropAtHit, Input.vWorldPosition.y + 400.0f * lcHeightScale);
-        tCloud = clamp((droppedLayerY - Input.vWorldPosition.y) / max(skyDir.y, 0.002f), 800.0f, maxCloudRayDist);
-        float3 farCloudPos = Input.vWorldPosition + skyDir * tCloud;
-        float4 qCloud = mul(float4(farCloudPos, 1.0f), RI_ViewProj);
-        if (qCloud.w > 0.001f)
+        // Sample SkyLowCloudLayer at the exact same skyUV as the reflected sky (matching Kirides'
+        // WaterShading.hlsl) with a single bilinear sentinel-aware lookup — no separate plane
+        // parallax mismatch, no 5-tap half-res blur, and no cloudWeightSum edge darkening.
+        float4 rawClouds = SampleValidSkyLowCloudsRaw(skyUV);
+        if (rawClouds.a >= 0.0f)
         {
-            float2 cloudNdc = qCloud.xy / qCloud.w;
-            float cloudZ = qCloud.z / qCloud.w;
-            float2 projCloudUV = cloudNdc * float2(0.5f, -0.5f) + 0.5f;
-            if (cloudZ >= 0.0f && cloudZ <= 1.0f && all(projCloudUV >= 0.0f) && all(projCloudUV <= 1.0f))
+            float4 clouds = ResolveLowCloudLayer(rawClouds, liveSky);
+            effectiveCloudAlpha = saturate(clouds.a);
+            float3 cloudColor = clouds.rgb;
+            [branch] if (effectiveCloudAlpha > 0.001f)
             {
-                float2 cloudEdgeDist = min(projCloudUV, 1.0f - projCloudUV);
-                float cloudScreenWeight = smoothstep(0.0f, 0.05f, min(cloudEdgeDist.x, cloudEdgeDist.y));
-
-                // Sky-only 5-tap filter skips geometry taps before loading LowClouds so
-                // below-horizon terrain never wastes cloud fetches or contaminates reflections.
-                float2 cloudOffset = 3.5f / max(RI_ViewportSize, float2(1.0f, 1.0f));
-                float4 cloudAccum = float4(0.0f, 0.0f, 0.0f, 0.0f);
-                float cloudWeightSum = 0.0f;
-                [unroll]
-                for (int c = 0; c < 5; ++c)
-                {
-                    float2 tapUV = saturate(projCloudUV + cloudOffsets[c] * cloudOffset);
-                    if (LoadWaterSceneDepth(tapUV) <= 0.000001f)
-                    {
-                        float4 tapClouds = SampleValidSkyLowCloudsRaw(tapUV);
-                        if (tapClouds.a >= 0.0f)
-                        {
-                            float w = cloudWeights[c];
-                            cloudAccum += max(tapClouds, 0.0f) * w;
-                            cloudWeightSum += w;
-                        }
-                    }
-                }
-                if (cloudWeightSum > 0.001f)
-                {
-                    rawClouds = cloudAccum / cloudWeightSum;
-                    cloudSampleOpacity = cloudScreenWeight * cloudWeightSum;
-                    hasValidClouds = cloudSampleOpacity > 0.001f;
-                }
+                // Match LowCloud forward-scattering sun corona from PS_PFX_LowCloudComposite.hlsl.
+                float backlitEdgeWeight = effectiveCloudAlpha * (1.0f - smoothstep(0.70f, 0.96f, effectiveCloudAlpha) * 0.65f);
+                float3 coronaSunDir = normalize(lerp(
+                    float3(-0.25f, 0.72f, 0.18f),
+                    AC_LightPos.xyz,
+                    saturate(abs(AC_LightPos.y) + 0.12f)));
+                float coronaSunVisibility = saturate(AC_SunVisibility)
+                    * smoothstep(0.02f, 0.35f, AC_LightPos.y);
+                float cloudCoronaOcclusion = max(saturate(AC_RainFXWeight), saturate(AC_CloudOvercastWeight - 0.30f) / 0.70f);
+                float drySunPreservationFade = 1.0f - smoothstep(0.01f, 0.32f, cloudCoronaOcclusion);
+                float sunCoronaMask = smoothstep(0.94f, 0.996f, dot(normalize(skyDir), coronaSunDir))
+                    * coronaSunVisibility
+                    * drySunPreservationFade;
+                float3 warmCloudGlow = lerp(float3(1.00f, 0.78f, 0.48f), float3(1.00f, 0.94f, 0.80f), saturate(AC_LightPos.y * 2.5f));
+                cloudColor += warmCloudGlow * (backlitEdgeWeight * sunCoronaMask * 0.18f * max(0.0f, AC_LowCloudSunLight));
             }
+            float3 composited = liveSky * (1.0f - effectiveCloudAlpha) + cloudColor;
+            // Subtle cloud readability boost in water reflections, matching Kirides' WaterShading.hlsl.
+            liveSky = max(liveSky + (composited - liveSky) * lerp(1.12f, 1.30f, effectiveCloudAlpha), 0.0f);
         }
     }
-    float4 clouds = hasValidClouds
-        ? ResolveLowCloudLayer(rawClouds, resolvedSkyBase)
-        : float4(0.0f, 0.0f, 0.0f, 0.0f);
-
-    // Match LowCloud forward-scattering sun corona from PS_PFX_LowCloudComposite.hlsl.
-    float effectiveCloudAlpha = saturate(clouds.a * cloudSampleOpacity);
-    float3 cloudColor = clouds.rgb * cloudSampleOpacity;
-    [branch] if (effectiveCloudAlpha > 0.001f)
-    {
-        float backlitEdgeWeight = effectiveCloudAlpha * (1.0f - smoothstep(0.70f, 0.96f, effectiveCloudAlpha) * 0.65f);
-        float3 coronaSunDir = normalize(lerp(
-            float3(-0.25f, 0.72f, 0.18f),
-            AC_LightPos.xyz,
-            saturate(abs(AC_LightPos.y) + 0.12f)));
-        float coronaSunVisibility = saturate(AC_SunVisibility)
-            * smoothstep(0.02f, 0.35f, AC_LightPos.y);
-        float cloudCoronaOcclusion = max(saturate(AC_RainFXWeight), saturate(AC_CloudOvercastWeight - 0.30f) / 0.70f);
-        float drySunPreservationFade = 1.0f - smoothstep(0.01f, 0.32f, cloudCoronaOcclusion);
-        float sunCoronaMask = smoothstep(0.94f, 0.996f, dot(normalize(skyDir), coronaSunDir))
-            * coronaSunVisibility
-            * drySunPreservationFade;
-        float3 warmCloudGlow = lerp(float3(1.00f, 0.78f, 0.48f), float3(1.00f, 0.94f, 0.80f), saturate(AC_LightPos.y * 2.5f));
-        cloudColor += warmCloudGlow * (backlitEdgeWeight * sunCoronaMask * 0.18f * max(0.0f, AC_LowCloudSunLight));
-    }
-    float3 skyReflection = max(resolvedSkyBase * (1.0f - effectiveCloudAlpha) + cloudColor, 0.0f);
+    effectiveCloudAlpha *= skyValid;
+    float3 skyReflection = max(lerp(offscreenFallback, liveSky, skyValid), 0.0f);
 
     float skyMarchWeight = skyValid;
 
@@ -2508,11 +2445,12 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     finalColor = lerp(finalColor, sceneClean, foregroundObjectMask);
     o.color = float4(max(finalColor, 0), 1);
     o.waterMask = maskOut * (1.0f - foregroundObjectMask);
-    // Raise FSR3 reactivity on animated water so moving waves, reflections, and surf foam
-    // do not ghost at low upscaling presets (especially Ultra Performance).
+    // With Water Velocity writing surface-depth motion vectors, keep ocean reactivity moderate
+    // so FSR 3 stays calm (including paused frames at Performance preset) while moving surf foam
+    // and actor wakes still flush history cleanly.
     float baseWaterReactive = (waterfallSurfaceMask > 0.5f)
         ? 0.45f
-        : ((WM_IsOceanWater > 0.5f) ? lerp(0.45f, 0.85f, foamReactive) : 0.28f);
+        : ((WM_IsOceanWater > 0.5f) ? lerp(0.20f, 0.56f, foamReactive) : 0.22f);
     o.fsr3ReactiveMask = max(baseWaterReactive, actorWakeMask * 0.72f)
         * (1.0f - foregroundObjectMask);
     return o;

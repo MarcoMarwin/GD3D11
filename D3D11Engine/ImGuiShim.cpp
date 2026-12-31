@@ -2966,13 +2966,13 @@ void ImGuiShim::RenderSettingsWindow()
                 u8"Reguluje intensywno\u015B\u0107 odbi\u0107 w wodzie.",
                 u8"\u041D\u0430\u0441\u0442\u0440\u0430\u0438\u0432\u0430\u0435\u0442 \u0441\u0438\u043B\u0443 \u043E\u0442\u0440\u0430\u0436\u0435\u043D\u0438\u0439 \u0432 \u0432\u043E\u0434\u0435." ) );
 
-            ImText( Tr( "3D Ocean Waves", u8"3D-Ozeanwellen", u8"Fale oceaniczne 3D", u8"3D-\u043E\u043A\u0435\u0430\u043D\u0441\u043A\u0438\u0435 \u0432\u043E\u043B\u043D\u044B" ), { buttonWidth.x - toggleWidth - style.ItemSpacing.x, buttonWidth.y } ); ImGui::SameLine();
+            ImText( Tr( "Ocean Waves", u8"Ozeanwellen", u8"Fale oceaniczne", u8"\u041E\u043A\u0435\u0430\u043D\u0441\u043A\u0438\u0435 \u0432\u043E\u043B\u043D\u044B" ), { buttonWidth.x - toggleWidth - style.ItemSpacing.x, buttonWidth.y } ); ImGui::SameLine();
             MenuCheckbox( "##Enable Water Waves", &settings.AdvancedWaterAnimation );
             SetWrappedItemTooltip( Tr(
-                "Adds 3D ocean waves and coastal surf with foam. Gentle water ripples stay enabled.",
-                u8"Aktiviert 3D-Wellen und K\u00FCstenbrandung mit Schaum auf dem Meer. Feine Wasserwellen bleiben immer an.",
-                u8"W\u0142\u0105cza fale 3D i przybrze\u017Cn\u0105 pian\u0119 na morzu. Delikatne falowanie pozostaje w\u0142\u0105czone.",
-                u8"\u0412\u043A\u043B\u044E\u0447\u0430\u0435\u0442 3D-\u0432\u043E\u043B\u043D\u044B \u0438 \u043F\u0440\u0438\u0431\u043E\u0439 \u0441 \u043F\u0435\u043D\u043E\u0439 \u043D\u0430 \u043C\u043E\u0440\u0435. \u041B\u0451\u0433\u043A\u0430\u044F \u0440\u044F\u0431\u044C \u043E\u0441\u0442\u0430\u0451\u0442\u0441\u044F \u0432\u043A\u043B\u044E\u0447\u0451\u043D\u043D\u043E\u0439." ) );
+                "Enables 3D ocean waves and coastal surf with foam.",
+                u8"Aktiviert 3D-Ozeanwellen und K\u00FCstenbrandung mit Schaum.",
+                u8"W\u0142\u0105cza fale oceaniczne 3D i przybrze\u017Cn\u0105 pian\u0119.",
+                u8"\u0412\u043A\u043B\u044E\u0447\u0430\u0435\u0442 3D-\u043E\u043A\u0435\u0430\u043D\u0441\u043A\u0438\u0435 \u0432\u043E\u043B\u043D\u044B \u0438 \u043F\u0440\u0438\u0431\u043E\u0439 \u0441 \u043F\u0435\u043D\u043E\u0439." ) );
             ImGui::SameLine();
 
             const float rightGroupWidth = controlWidth;
