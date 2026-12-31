@@ -184,10 +184,19 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 
 	float2 materialUV = Input.vTexcoord;
 #if NORMALMAPPING == 1
-	materialUV = parallax_occlusion_mapping(Input.vNormalVS, Input.vViewPosition,
-		TX_Displacement, materialUV, SS_Linear, MI_ParallaxOcclusionStrength);
+	// Compute screen-space derivatives from undisplaced triangle UVs/position before any discard
+	// so POM UV jumps never twist the TBN frame or flicker mipmap selection.
+	const float3 baseDP1 = ddx( -Input.vViewPosition );
+	const float3 baseDP2 = ddy( -Input.vViewPosition );
+	const float2 baseUVGradX = ddx( Input.vTexcoord );
+	const float2 baseUVGradY = ddy( Input.vTexcoord );
+	materialUV = parallax_occlusion_mapping( Input.vNormalVS, Input.vViewPosition,
+		TX_Displacement, materialUV, SS_Linear, MI_ParallaxOcclusionStrength,
+		baseDP1, baseDP2, baseUVGradX, baseUVGradY );
+	float4 color = TX_Texture0.SampleGrad( SS_Linear, materialUV, baseUVGradX, baseUVGradY );
+#else
+	float4 color = TX_Texture0.Sample( SS_Linear, materialUV );
 #endif
-	float4 color = TX_Texture0.Sample(SS_Linear, materialUV);
 	if (MI_MaterialPadding1 > 0.5f && color.a <= (170.0f / 255.0f))
 		discard;
 	float3 oilLampLightColor = 0.0f;
@@ -207,14 +216,19 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 #endif
 
 #if NORMALMAPPING == 1
-	float3 nrm = perturb_normal(Input.vNormalVS, Input.vViewPosition, TX_Texture1, materialUV, SS_Linear, MI_NormalmapStrength);
+	float3 nrm = perturb_normal( Input.vNormalVS, TX_Texture1, materialUV, SS_Linear, MI_NormalmapStrength,
+		baseDP1, baseDP2, baseUVGradX, baseUVGradY );
 #else
 	float3 nrm = normalize(Input.vNormalVS);
 #endif
 
 	float4 fx;
 #if FXMAP == 1
-	fx = TX_Texture2.Sample(SS_Linear, materialUV);
+#if NORMALMAPPING == 1
+	fx = TX_Texture2.SampleGrad( SS_Linear, materialUV, baseUVGradX, baseUVGradY );
+#else
+	fx = TX_Texture2.Sample( SS_Linear, materialUV );
+#endif
 #else
 	fx = 1.0f;
 #endif
@@ -363,15 +377,27 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 	output.vReactiveMask = GetFsr3DialogReactiveMask();
 	output.vNpcMask = 0.0f;
 
+#if NORMALMAPPING == 1
+	// Compute screen-space derivatives from undisplaced triangle UVs/position before any discard
+	// (including ClipWindowCutouts) so POM UV jumps never twist the TBN frame or flicker mipmap selection.
+	const float3 baseDP1 = ddx( -Input.vViewPosition );
+	const float3 baseDP2 = ddy( -Input.vViewPosition );
+	const float2 baseUVGradX = ddx( Input.vTexcoord );
+	const float2 baseUVGradY = ddy( Input.vTexcoord );
+#endif
+
 	float3 wsPosition = mul(float4(Input.vViewPosition, 1.0f), WindowCutoutInvView).xyz;
 	ClipWindowCutouts(wsPosition, Input.vPosition.xy);
 
 	float2 materialUV = Input.vTexcoord;
 #if NORMALMAPPING == 1
-	materialUV = parallax_occlusion_mapping(Input.vNormalVS, Input.vViewPosition,
-		TX_Displacement, materialUV, SS_Linear, MI_ParallaxOcclusionStrength);
+	materialUV = parallax_occlusion_mapping( Input.vNormalVS, Input.vViewPosition,
+		TX_Displacement, materialUV, SS_Linear, MI_ParallaxOcclusionStrength,
+		baseDP1, baseDP2, baseUVGradX, baseUVGradY );
+	float4 color = TX_Texture0.SampleGrad( SS_Linear, materialUV, baseUVGradX, baseUVGradY );
+#else
+	float4 color = TX_Texture0.Sample( SS_Linear, materialUV );
 #endif
-	float4 color = TX_Texture0.Sample(SS_Linear, materialUV);
 	if (MI_MaterialPadding1 > 0.5f && color.a <= (170.0f / 255.0f))
 		discard;
 	float3 oilLampLightColor = 0.0f;
@@ -394,14 +420,19 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 	
 	// Apply normalmapping if wanted
 #if NORMALMAPPING == 1
-	float3 nrm = perturb_normal(Input.vNormalVS, Input.vViewPosition, TX_Texture1, materialUV, SS_Linear, MI_NormalmapStrength);
+	float3 nrm = perturb_normal( Input.vNormalVS, TX_Texture1, materialUV, SS_Linear, MI_NormalmapStrength,
+		baseDP1, baseDP2, baseUVGradX, baseUVGradY );
 #else
 	float3 nrm = normalize(Input.vNormalVS);
 #endif
 	
 	float4 fx;
 #if FXMAP == 1
-	fx = TX_Texture2.Sample(SS_Linear, materialUV);
+#if NORMALMAPPING == 1
+	fx = TX_Texture2.SampleGrad( SS_Linear, materialUV, baseUVGradX, baseUVGradY );
+#else
+	fx = TX_Texture2.Sample( SS_Linear, materialUV );
+#endif
 #else
 	fx = 1.0f;
 #endif

@@ -117,10 +117,20 @@ float SampleWaterNpcMask(float2 uv)
     return (matX < -0.5f && matX >= -2.0f) ? 1.0f : 0.0f;
 }
 
-float SampleWaterSkyOpen(float2 uv)
+void SampleWaterSkyFarProbe(float2 uv, float surfaceViewZ, out float isOpen, out float isBehindWaterBlocker)
 {
-    float hasGeom = step(0.000001f, LoadWaterSceneDepth(uv));
-    return 1.0f - hasGeom * (1.0f - SampleWaterNpcMask(uv));
+    float rawDepth = LoadWaterSceneDepth(uv);
+    if (rawDepth <= 0.000001f || SampleWaterNpcMask(uv) > 0.5f)
+    {
+        isOpen = 1.0f;
+        isBehindWaterBlocker = 0.0f;
+        return;
+    }
+    // Keep isOpen = 0 so foreground objects (e.g. beach palms) are never sampled as liveSky,
+    // but only raise skyOccluded when the blocker is at or behind the water surface plane.
+    isOpen = 0.0f;
+    float sceneDepth = abs(LinearizeWaterDepth(rawDepth));
+    isBehindWaterBlocker = step(surfaceViewZ - 350.0f, sceneDepth);
 }
 
 float2 KeepWaterRefractionOffObjects(float2 candidateUV, float2 centerUV,
@@ -1449,15 +1459,31 @@ PS_OUTPUT PSMain(PS_INPUT Input)
                 float2 edgeDist = min(farUV, 1.0f - farUV);
                 skyOnScreenWeight = smoothstep(0.0f, 0.05f, min(edgeDist.x, edgeDist.y));
                 float2 farProbeOffset = 2.5f / max(RI_ViewportSize, float2(1.0f, 1.0f));
-                float farSkySum =
-                    SampleWaterSkyOpen(farUV) * 0.40f
-                    + SampleWaterSkyOpen(saturate(farUV + float2( farProbeOffset.x,  farProbeOffset.y))) * 0.15f
-                    + SampleWaterSkyOpen(saturate(farUV + float2(-farProbeOffset.x,  farProbeOffset.y))) * 0.15f
-                    + SampleWaterSkyOpen(saturate(farUV + float2( farProbeOffset.x, -farProbeOffset.y))) * 0.15f
-                    + SampleWaterSkyOpen(saturate(farUV + float2(-farProbeOffset.x, -farProbeOffset.y))) * 0.15f;
+                static const float2 kFarOffsets[5] = {
+                    float2( 0.0f,  0.0f),
+                    float2( 1.0f,  1.0f),
+                    float2(-1.0f,  1.0f),
+                    float2( 1.0f, -1.0f),
+                    float2(-1.0f, -1.0f)
+                };
+                static const float kFarWeights[5] = { 0.40f, 0.15f, 0.15f, 0.15f, 0.15f };
+                float farSkySum = 0.0f;
+                float farBlockerSum = 0.0f;
+                [unroll]
+                for (int fp = 0; fp < 5; ++fp)
+                {
+                    float tapOpen = 0.0f;
+                    float tapBlocked = 0.0f;
+                    SampleWaterSkyFarProbe(
+                        saturate(farUV + kFarOffsets[fp] * farProbeOffset),
+                        surfaceViewZ, tapOpen, tapBlocked);
+                    farSkySum += tapOpen * kFarWeights[fp];
+                    farBlockerSum += tapBlocked * kFarWeights[fp];
+                }
                 farSkyUnoccluded = farSkySum;
-                // Do NOT gate out near-horizon occlusion: prevents cubemap sky leaking behind mountains/islands.
-                skyOccluded = max(skyOccluded, 1.0f - farSkySum);
+                // Only blockers at/behind the water surface occlude the reflected sky (mountains, islands,
+                // docks, boats); foreground palms between camera and water never punch sky holes.
+                skyOccluded = max(skyOccluded, farBlockerSum);
             }
         }
     }

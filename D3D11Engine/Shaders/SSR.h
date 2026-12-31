@@ -163,6 +163,7 @@ SSRTraceResult SSRCore_TraceWorldRayInternal(
             float3 refinementHigh = currentPosition;
             float lowT = prevTravelled;
             float highT = nextTravelled;
+            float lowClipW = previousClipW;
             float2 refinedUV = currentUV;
             float refinedGap = currentDelta;
             float refinedT = nextTravelled;
@@ -184,9 +185,13 @@ SSRTraceResult SSRCore_TraceWorldRayInternal(
                         continue;
                     }
                     float refinementSceneZ = SSRCore_LoadSceneZ(depthTexture, refinementUV, viewportSize, projectionZ, projectionW);
-                    if (refinementSceneZ <= 1e-7f) {
+                    bool refineSkip = (refinementSceneZ <= 1e-7f)
+                        || (refinementSceneZ < lowClipW - stepThickness)
+                        || (ignoreNpcOccluders && SSRCore_IsNpcMaterial(materialTexture, refinementUV));
+                    if (refineSkip) {
                         refinementLow = refinementPosition;
                         lowT = midT;
+                        lowClipW = refinementClipW;
                         continue;
                     }
                     float refinementGap = refinementClipW - refinementSceneZ;
@@ -199,6 +204,7 @@ SSRTraceResult SSRCore_TraceWorldRayInternal(
                     } else {
                         refinementLow = refinementPosition;
                         lowT = midT;
+                        lowClipW = refinementClipW;
                     }
                 }
 
