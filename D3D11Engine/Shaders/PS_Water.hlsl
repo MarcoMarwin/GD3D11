@@ -1408,9 +1408,13 @@ PS_OUTPUT PSMain(PS_INPUT Input)
     [branch]
     if (skyHorizonFade > 0.001f)
     {
-        // Check foreground/midground terrain occlusion along the reflected sky ray.
+        // March from worldPos along skyDir just like Kirides' WaterSkyMarch: keep the farthest
+        // open on-screen sky pixel for accurate cloud parallax while still checking behind-water
+        // terrain occlusion (and ignoring foreground NPCs/palms between camera and water).
         float3 skyPos = Input.vWorldPosition;
         float skyStepSize = 180.0f;
+        float2 marchedSkyUV = screenUV;
+        bool hasMarchedSkyUV = false;
 
         [unroll]
         for (int k = 0; k < 14; k++)
@@ -1427,7 +1431,11 @@ PS_OUTPUT PSMain(PS_INPUT Input)
 
             float rawSceneDepth = LoadWaterSceneDepth(u);
             if (rawSceneDepth <= 0.000001f)
-                break;
+            {
+                marchedSkyUV = u;
+                hasMarchedSkyUV = true;
+                continue;
+            }
 
             // Foreground NPCs / player standing in water must not block sky reflections
             // around their silhouette and create a dark halo on the water surface.
@@ -1443,48 +1451,59 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             }
         }
 
-        // Project the sky/occlusion probe from the camera along skyDir so camera elevation never drops
-        // the sky visibility test onto foreground islands, cliffs, or piers (which falsely sets
-        // skyOccluded = 1 and collapses ocean reflections to dark oceanVolume far down the screen).
-        float3 skyInfPos = RI_CameraPosition + skyDir * 100000.0f;
-        float4 qFar = mul(float4(skyInfPos, 1.0f), RI_ViewProj);
-        if (qFar.w > 0.001f)
+        // Prefer the marched world-ray skyUV (matching Kirides' WaterSkyMarch parallax);
+        // fall back to the camera-projected infinity ray only if the march found no sky pixel.
+        float2 candidateSkyUV = marchedSkyUV;
+        bool hasCandidateSkyUV = hasMarchedSkyUV;
+        if (!hasCandidateSkyUV)
         {
-            float2 farNdc = qFar.xy / qFar.w;
-            float farZ = qFar.z / qFar.w;
-            float2 farUV = farNdc * float2(0.5f, -0.5f) + 0.5f;
-            if (farZ >= 0.0f && farZ <= 1.0f && all(farUV >= 0.0f) && all(farUV <= 1.0f))
+            float3 skyInfPos = RI_CameraPosition + skyDir * 100000.0f;
+            float4 qFar = mul(float4(skyInfPos, 1.0f), RI_ViewProj);
+            if (qFar.w > 0.001f)
             {
-                skyUV = farUV;
-                float2 edgeDist = min(farUV, 1.0f - farUV);
-                skyOnScreenWeight = smoothstep(0.0f, 0.05f, min(edgeDist.x, edgeDist.y));
-                float2 farProbeOffset = 2.5f / max(RI_ViewportSize, float2(1.0f, 1.0f));
-                static const float2 kFarOffsets[5] = {
-                    float2( 0.0f,  0.0f),
-                    float2( 1.0f,  1.0f),
-                    float2(-1.0f,  1.0f),
-                    float2( 1.0f, -1.0f),
-                    float2(-1.0f, -1.0f)
-                };
-                static const float kFarWeights[5] = { 0.40f, 0.15f, 0.15f, 0.15f, 0.15f };
-                float farSkySum = 0.0f;
-                float farBlockerSum = 0.0f;
-                [unroll]
-                for (int fp = 0; fp < 5; ++fp)
+                float2 farNdc = qFar.xy / qFar.w;
+                float farZ = qFar.z / qFar.w;
+                float2 farUV = farNdc * float2(0.5f, -0.5f) + 0.5f;
+                if (farZ >= 0.0f && farZ <= 1.0f && all(farUV >= 0.0f) && all(farUV <= 1.0f))
                 {
-                    float tapOpen = 0.0f;
-                    float tapBlocked = 0.0f;
-                    SampleWaterSkyFarProbe(
-                        saturate(farUV + kFarOffsets[fp] * farProbeOffset),
-                        surfaceViewZ, tapOpen, tapBlocked);
-                    farSkySum += tapOpen * kFarWeights[fp];
-                    farBlockerSum += tapBlocked * kFarWeights[fp];
+                    candidateSkyUV = farUV;
+                    hasCandidateSkyUV = true;
                 }
-                farSkyUnoccluded = farSkySum;
-                // Only blockers at/behind the water surface occlude the reflected sky (mountains, islands,
-                // docks, boats); foreground palms between camera and water never punch sky holes.
-                skyOccluded = max(skyOccluded, farBlockerSum);
             }
+        }
+
+        if (hasCandidateSkyUV)
+        {
+            skyUV = candidateSkyUV;
+            // Match Kirides' WaterShading.hlsl smooth viewport border fade for sky/cloud reflections.
+            float2 skyEdge = saturate(abs(skyUV - 0.5f) * 2.0f);
+            skyOnScreenWeight = 1.0f - smoothstep(0.78f, 1.0f, max(skyEdge.x, skyEdge.y));
+            float2 farProbeOffset = 2.5f / max(RI_ViewportSize, float2(1.0f, 1.0f));
+            static const float2 kFarOffsets[5] = {
+                float2( 0.0f,  0.0f),
+                float2( 1.0f,  1.0f),
+                float2(-1.0f,  1.0f),
+                float2( 1.0f, -1.0f),
+                float2(-1.0f, -1.0f)
+            };
+            static const float kFarWeights[5] = { 0.40f, 0.15f, 0.15f, 0.15f, 0.15f };
+            float farSkySum = 0.0f;
+            float farBlockerSum = 0.0f;
+            [unroll]
+            for (int fp = 0; fp < 5; ++fp)
+            {
+                float tapOpen = 0.0f;
+                float tapBlocked = 0.0f;
+                SampleWaterSkyFarProbe(
+                    saturate(skyUV + kFarOffsets[fp] * farProbeOffset),
+                    surfaceViewZ, tapOpen, tapBlocked);
+                farSkySum += tapOpen * kFarWeights[fp];
+                farBlockerSum += tapBlocked * kFarWeights[fp];
+            }
+            farSkyUnoccluded = farSkySum;
+            // Only blockers at/behind the water surface occlude the reflected sky (mountains, islands,
+            // docks, boats); foreground palms between camera and water never punch sky holes.
+            skyOccluded = max(skyOccluded, farBlockerSum);
         }
     }
 
@@ -1517,34 +1536,13 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         }
 
         // Sample SkyLowCloudLayer at the exact same skyUV as the reflected sky (matching Kirides'
-        // WaterShading.hlsl) with a single bilinear sentinel-aware lookup — no separate plane
-        // parallax mismatch, no 5-tap half-res blur, and no cloudWeightSum edge darkening.
+        // WaterShading.hlsl) with a single bilinear sentinel-aware lookup and identical contrast boost.
         float4 rawClouds = SampleValidSkyLowCloudsRaw(skyUV);
         if (rawClouds.a >= 0.0f)
         {
             float4 clouds = ResolveLowCloudLayer(rawClouds, liveSky);
             effectiveCloudAlpha = saturate(clouds.a);
-            float3 cloudColor = clouds.rgb;
-            [branch] if (effectiveCloudAlpha > 0.001f)
-            {
-                // Match LowCloud forward-scattering sun corona from PS_PFX_LowCloudComposite.hlsl.
-                float backlitEdgeWeight = effectiveCloudAlpha * (1.0f - smoothstep(0.70f, 0.96f, effectiveCloudAlpha) * 0.65f);
-                float3 coronaSunDir = normalize(lerp(
-                    float3(-0.25f, 0.72f, 0.18f),
-                    AC_LightPos.xyz,
-                    saturate(abs(AC_LightPos.y) + 0.12f)));
-                float coronaSunVisibility = saturate(AC_SunVisibility)
-                    * smoothstep(0.02f, 0.35f, AC_LightPos.y);
-                float cloudCoronaOcclusion = max(saturate(AC_RainFXWeight), saturate(AC_CloudOvercastWeight - 0.30f) / 0.70f);
-                float drySunPreservationFade = 1.0f - smoothstep(0.01f, 0.32f, cloudCoronaOcclusion);
-                float sunCoronaMask = smoothstep(0.94f, 0.996f, dot(normalize(skyDir), coronaSunDir))
-                    * coronaSunVisibility
-                    * drySunPreservationFade;
-                float3 warmCloudGlow = lerp(float3(1.00f, 0.78f, 0.48f), float3(1.00f, 0.94f, 0.80f), saturate(AC_LightPos.y * 2.5f));
-                cloudColor += warmCloudGlow * (backlitEdgeWeight * sunCoronaMask * 0.18f * max(0.0f, AC_LowCloudSunLight));
-            }
-            float3 composited = liveSky * (1.0f - effectiveCloudAlpha) + cloudColor;
-            // Subtle cloud readability boost in water reflections, matching Kirides' WaterShading.hlsl.
+            float3 composited = liveSky * (1.0f - effectiveCloudAlpha) + clouds.rgb;
             liveSky = max(liveSky + (composited - liveSky) * lerp(1.12f, 1.30f, effectiveCloudAlpha), 0.0f);
         }
     }

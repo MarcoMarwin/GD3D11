@@ -1141,10 +1141,20 @@ private:
             bool RightPlanted = false;
             float PrevLeftRelY = 0.0f;
             float PrevRightRelY = 0.0f;
+            float LeftPlantedRelY = 0.0f;
+            float RightPlantedRelY = 0.0f;
             bool LeftDescending = false;
             bool RightDescending = false;
             bool HasSample = false;
             float MinObservedRelY = 0.0f;
+            float LeftLastStampX = 0.0f;
+            float LeftLastStampZ = 0.0f;
+            float RightLastStampX = 0.0f;
+            float RightLastStampZ = 0.0f;
+            DWORD LeftLastStampTimeDW = 0;
+            DWORD RightLastStampTimeDW = 0;
+            bool HasLeftStamp = false;
+            bool HasRightStamp = false;
 
             void ResetSample() {
                 LeftPlanted = false;
@@ -1152,6 +1162,11 @@ private:
                 LeftDescending = false;
                 RightDescending = false;
                 HasSample = false;
+            }
+
+            void ResetStampHistory() {
+                HasLeftStamp = false;
+                HasRightStamp = false;
             }
         };
         LimbPairState RearLegs;
