@@ -5173,6 +5173,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
             zCTexture* texture;    // null for shadow passes
             zCMaterial* material;
             float materialClassMarker;
+            const zCVob* sourceVob;
             NodeAttachmentInstanceData instanceData;
             bool needAlpha;
         };
@@ -5216,16 +5217,25 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
             ensurePerDrawReady();
         }
 
+        const bool hasActiveActorWeather = !isShadowPass && Engine::GAPI->HasActiveActorWeather();
+
         for ( auto& data : tempVobList ) {
             auto vi = data.VobInfo;
+            const bool isNpcVob = vi && vi->Vob && vi->Vob->GetVobType() == zVOB_TYPE_NSC;
+            bool useNpcWeatherOnAttachment = false;
+            if ( isNpcVob && hasActiveActorWeather ) {
+                float actorSnow = 0.0f;
+                float actorWet = 0.0f;
+                Engine::GAPI->GetActorWeatherState( vi->Vob, actorSnow, actorWet );
+                useNpcWeatherOnAttachment = (actorSnow > 0.004f || actorWet > 0.004f);
+            }
             const float materialClassMarker = (vi && vi->Vob)
-                ? (vi->Vob->GetVobType() == zVOB_TYPE_NSC
-                    ? -1.25f : WATER_VOB_MATERIAL_CLASS_MARKER)
+                ? (isNpcVob ? -1.25f : WATER_VOB_MATERIAL_CLASS_MARKER)
                 : 0.0f;
             const float attachmentBatchMarker = (vi && vi->Vob)
-                ? (vi->Vob->GetVobType() == zVOB_TYPE_NSC
-                    ? -1.0f : WATER_VOB_MATERIAL_CLASS_MARKER)
+                ? (isNpcVob ? (useNpcWeatherOnAttachment ? -1.25f : -1.0f) : WATER_VOB_MATERIAL_CLASS_MARKER)
                 : 0.0f;
+            const zCVob* attachmentSourceVob = useNpcWeatherOnAttachment ? vi->Vob : nullptr;
             auto model = data.Model;
             auto modelColor = data.ModelColor;
             modelColor.w = (vi && vi->Vob && vi->Vob->IsIndoorVob()) ? 0.05f : 1.0f;
@@ -5413,7 +5423,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                             meshSortKey.withMesh( itm.second[m]->meshId );
 
                             instancedDrawItems.emplace_back( meshSortKey.sortKey, itm.second[m], texture, itm.first,
-                                attachmentBatchMarker, instData,
+                                attachmentBatchMarker, attachmentSourceVob, instData,
                                 (texture && texture->HasAlphaChannel()) || (itm.first && itm.first->HasAlphaTest())
                             );
                         }
@@ -5440,7 +5450,13 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
 
             std::sort( instancedDrawItems.begin(), instancedDrawItems.end(),
                 []( const NodeAttachmentDrawItem& a, const NodeAttachmentDrawItem& b ) {
-                        return a.sortKey < b.sortKey;
+                        if ( a.sortKey != b.sortKey ) {
+                            return a.sortKey < b.sortKey;
+                        }
+                        if ( a.materialClassMarker != b.materialClassMarker ) {
+                            return a.materialClassMarker < b.materialClassMarker;
+                        }
+                        return std::less<const zCVob*>{}( a.sourceVob, b.sourceVob );
                 } );
 
             const unsigned int nodeInstStride = NodeAttachmentUploadStride();
@@ -5479,13 +5495,15 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                 zCTexture* batchTex = instancedDrawItems[i].texture;
                 zCMaterial* batchMat = instancedDrawItems[i].material;
                 const float batchMaterialClassMarker = instancedDrawItems[i].materialClassMarker;
+                const zCVob* batchSourceVob = instancedDrawItems[i].sourceVob;
 
                 bool needAlpha = false;
                 while ( i < instancedDrawItems.size()
                         && meshId > 0 // assume meshId 0 means "not batch-able"
                         && instancedDrawItems[i].mesh->meshId == meshId
                         && instancedDrawItems[i].texture == batchTex
-                        && instancedDrawItems[i].materialClassMarker == batchMaterialClassMarker ) {
+                        && instancedDrawItems[i].materialClassMarker == batchMaterialClassMarker
+                        && instancedDrawItems[i].sourceVob == batchSourceVob ) {
                     needAlpha |= instancedDrawItems[i].needAlpha;
                     memcpy( destData + currentIdx * nodeInstStride, &instancedDrawItems[i].instanceData, nodeInstStride );
                     ++currentIdx;
@@ -5493,6 +5511,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                 }
 
                 batches.push_back( { batchMesh, batchTex, batchMat, batchMaterialClassMarker,
+                    batchSourceVob,
                     static_cast<unsigned int>(batchStart),
                     static_cast<unsigned int>(i - batchStart),
                     needAlpha } );
@@ -5557,6 +5576,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
 
         void* lastBatchTex = nullptr;
         float lastMaterialClassMarker = 999.0f;
+        const zCVob* lastSourceVob = nullptr;
         auto lastSwitches = graphicsState.FF_GSwitches;
         void* lastPs = (isShadowPass && (graphicsState.FF_GSwitches & GSWITCH_LINEAR_DEPTH) != 0)
             ? ActivePS.get()
@@ -5610,19 +5630,24 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                         D3D11PipelineStateCache::SetPixelShader( GetContext().Get(), nullptr );
                     }
                 }
-            } else if ( wantShader && batch.texture
-                && (batch.texture != lastBatchTex
-                    || batch.materialClassMarker != lastMaterialClassMarker) ) {
-                const bool materialClassChanged =
-                    batch.materialClassMarker != lastMaterialClassMarker;
-                if ( !BindTextureNRFX( batch.texture, isMainOrGhost,
-                    materialClassChanged || info != lastMaterialInfo,
-                    batch.materialClassMarker ) ) {
-                    continue;
+            } else if ( wantShader && batch.texture ) {
+                const bool trackPerActor = (batch.materialClassMarker < -1.10f && batch.materialClassMarker > -1.45f);
+                const bool actorChanged = trackPerActor && (batch.sourceVob != lastSourceVob);
+                if ( batch.texture != lastBatchTex
+                    || batch.materialClassMarker != lastMaterialClassMarker
+                    || actorChanged ) {
+                    const bool materialClassChanged =
+                        batch.materialClassMarker != lastMaterialClassMarker;
+                    if ( !BindTextureNRFX( batch.texture, isMainOrGhost,
+                        materialClassChanged || actorChanged || info != lastMaterialInfo,
+                        batch.materialClassMarker, batch.sourceVob ) ) {
+                        continue;
+                    }
+                    lastMaterialInfo = info;
+                    lastBatchTex = batch.texture;
+                    lastMaterialClassMarker = batch.materialClassMarker;
+                    lastSourceVob = batch.sourceVob;
                 }
-                lastMaterialInfo = info;
-                lastBatchTex = batch.texture;
-                lastMaterialClassMarker = batch.materialClassMarker;
             }
 
             // Set up alpha test state from material

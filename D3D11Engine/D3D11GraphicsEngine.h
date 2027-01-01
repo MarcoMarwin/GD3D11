@@ -708,6 +708,7 @@ private:
             zCTexture* texture = nullptr;
             zCMaterial* material = nullptr;
             float materialClassMarker = 0.0f;
+            const zCVob* sourceVob = nullptr;
             unsigned int startInstance = 0;
             unsigned int instanceCount = 0;
             bool needAlpha = false;

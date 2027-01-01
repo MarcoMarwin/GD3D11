@@ -1141,8 +1141,6 @@ private:
             int RightTipNodeIndex = -1;
             bool LeftPlanted = false;
             bool RightPlanted = false;
-            float PrevLeftRelY = 0.0f;
-            float PrevRightRelY = 0.0f;
             float LeftLastX = 0.0f;
             float LeftLastZ = 0.0f;
             float RightLastX = 0.0f;
@@ -1150,8 +1148,6 @@ private:
             bool HasLastPos = false;
             float LeftPlantedRelY = 0.0f;
             float RightPlantedRelY = 0.0f;
-            bool LeftDescending = false;
-            bool RightDescending = false;
             bool HasSample = false;
             float MinObservedRelY = 0.0f;
             float LeftLastStampX = 0.0f;
@@ -1166,8 +1162,6 @@ private:
             void ResetSample() {
                 LeftPlanted = false;
                 RightPlanted = false;
-                LeftDescending = false;
-                RightDescending = false;
                 HasSample = false;
                 HasLastPos = false;
             }

@@ -1416,7 +1416,7 @@ float PLS_SampleShadowCube(
         blockerDepthSum = centerBlockerDepth;
         blockerCount = 1.0f;
     }
-    float searchRadius = max( fixedBlurScale * 0.35f, 0.001f );
+    float searchRadius = max( fixedBlurScale, 0.004f );
     [unroll] for ( int blockerIndex = 0; blockerIndex < 4; blockerIndex++ )
     {
         float2 kernel = PLS_SHADOW_BLUR_OFFSETS[blockerIndex * 2];
@@ -1429,9 +1429,17 @@ float PLS_SampleShadowCube(
         }
     }
 
-    // No occluder in the source footprint: preserve the unshadowed light exactly.
+    float distanceToLight = length( wsPosition - lightPosWorld );
+    float normalizedDist = saturate( distanceToLight / lightRange );
+
+    // No occluder in the search footprint: fall back to hardware bilinear PCF
+    // instead of hard-clipping to 1.0f along coarse cubemap texel borders.
     if ( blockerCount <= 0.001f )
-        return 1.0f;
+    {
+        float hardShadow = shadowCube.SampleCmpLevelZero(
+            samplerState, dir, compareDistance - fixedBias );
+        return PLS_ApplyShadowDistanceFade( hardShadow, normalizedDist );
+    }
 
     float averageBlockerDepth = blockerDepthSum / blockerCount;
     float separation = max( receiverDepth - averageBlockerDepth, 0.0f );
@@ -1459,13 +1467,15 @@ float PLS_SampleShadowCube(
 
     float finalShadow = shd / PLS_SHADOW_BLUR_COUNT;
     float blockerWeight = saturate( blockerCount * 0.5f );
-    finalShadow = lerp( 1.0f, finalShadow, blockerWeight );
+    if ( blockerWeight < 1.0f )
+    {
+        float hardShadow = shadowCube.SampleCmpLevelZero(
+            samplerState, dir, compareDistance - fixedBias );
+        finalShadow = lerp( hardShadow, finalShadow, blockerWeight );
+    }
 
     // Shadow Distance Fading
     // Calculate how far we are through the light's actual range (0.0 to 1.0)
-    float distanceToLight = length(wsPosition - lightPosWorld);
-    float normalizedDist = saturate(distanceToLight / lightRange);
-    
     return PLS_ApplyShadowDistanceFade( finalShadow, normalizedDist );
 }
 
@@ -1556,7 +1566,7 @@ float PLS_SampleShadowCubeArray(
         blockerDepthSum = centerBlockerDepth;
         blockerCount = 1.0f;
     }
-    float searchRadius = max( fixedBlurScale * 0.35f, 0.001f );
+    float searchRadius = max( fixedBlurScale, 0.004f );
     [unroll] for ( int blockerIndex = 0; blockerIndex < 4; blockerIndex++ )
     {
         float2 kernel = PLS_SHADOW_BLUR_OFFSETS[blockerIndex * 2];
@@ -1570,8 +1580,15 @@ float PLS_SampleShadowCubeArray(
         }
     }
 
+    float distanceToLight = length( wsPosition - lightPosWorld );
+    float normalizedDist = saturate( distanceToLight / lightRange );
+
     if ( blockerCount <= 0.001f )
-        return 1.0f;
+    {
+        float hardShadow = shadowCubeArray.SampleCmpLevelZero(
+            samplerState, centerCoord, compareDistance - fixedBias );
+        return PLS_ApplyShadowDistanceFade( hardShadow, normalizedDist );
+    }
 
     float averageBlockerDepth = blockerDepthSum / blockerCount;
     float separation = max( receiverDepth - averageBlockerDepth, 0.0f );
@@ -1594,12 +1611,14 @@ float PLS_SampleShadowCubeArray(
 
     float finalShadow = shd / PLS_SHADOW_BLUR_COUNT;
     float blockerWeight = saturate( blockerCount * 0.5f );
-    finalShadow = lerp( 1.0f, finalShadow, blockerWeight );
+    if ( blockerWeight < 1.0f )
+    {
+        float hardShadow = shadowCubeArray.SampleCmpLevelZero(
+            samplerState, centerCoord, compareDistance - fixedBias );
+        finalShadow = lerp( hardShadow, finalShadow, blockerWeight );
+    }
 
     // Shadow Distance Fading
-    float distanceToLight = length(wsPosition - lightPosWorld);
-    float normalizedDist = saturate(distanceToLight / lightRange);
-    
     return PLS_ApplyShadowDistanceFade( finalShadow, normalizedDist );
 }
 
