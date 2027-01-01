@@ -9797,8 +9797,11 @@ void GothicAPI::UpdateFootprints() {
         const float dotForward = dirX * faceX + dirZ * faceZ;
         const bool walkingBackward = (dotForward < -0.5f);
         state.WasStrafing = (std::abs( dotForward ) < 0.45f);
-        const float orientX = walkingBackward ? faceX : dirX;
-        const float orientZ = walkingBackward ? faceZ : dirZ;
+        // Align footprint heading with the actor's facing direction (matching landing/stop stamps
+        // and Kirides' SnowTracks) rather than the noisy 1-frame movement delta, which can jitter
+        // or swing ~45 deg during jumps, slopes, and diagonal input.
+        const float orientX = faceX;
+        const float orientZ = faceZ;
 
         const float dynStrength = dynamicSnowReady
             ? std::clamp( (GetSnowAccumulation() - 0.12f) / 0.35f, 0.35f, 1.0f )

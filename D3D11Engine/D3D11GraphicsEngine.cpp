@@ -11612,7 +11612,9 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                         MeshVisualInfo* visual,
                         std::vector<VobInstanceInfo>&& instances,
                         bool windowFallbackOpaque,
-                        bool vegetationCardCull = false ) {
+                        bool vegetationCardCull = false,
+                        bool isNpcAttached = false,
+                        const zCVob* attachedNpcVob = nullptr ) {
                         if ( instances.empty() )
                             return;
                         FrameGeometryCache::CachedVobVisual cv;
@@ -11621,12 +11623,15 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                         cv.StartInstanceNum = loc;
                         cv.WindowFallbackOpaque = windowFallbackOpaque;
                         cv.VegetationCardCull = vegetationCardCull;
+                        cv.IsNpcAttached = isNpcAttached;
+                        cv.AttachedNpcVob = attachedNpcVob;
                         loc += static_cast<UINT>(cv.Instances.size());
                         cache.vobVisuals.push_back( std::move( cv ) );
                     };
 
                     const bool vegetationCullingEnabled =
                         renderSettings.GrassDetailsLevel < 4;
+                    const bool hasActiveActorWeather = Engine::GAPI->HasActiveActorWeather();
                     for ( auto smv : activeVisuals ) {
                         bool vegetationVisualHasCards = false;
                         if ( vegetationCullingEnabled
@@ -11654,6 +11659,64 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
 
                         const bool scopedWindowVisual = IsCityWindowFeatureReady()
                             && IsWindowGlassVisual( smv->VisualName );
+                        if ( !scopedWindowVisual
+                            && smv->InstanceVobs.size() == smv->Instances.size() ) {
+                            bool hasNpcAttached = false;
+                            for ( const VobInfo* instanceVob : smv->InstanceVobs ) {
+                                if ( instanceVob && instanceVob->Vob && GetAttachedNpcVob( instanceVob->Vob ) != nullptr ) {
+                                    hasNpcAttached = true;
+                                    break;
+                                }
+                            }
+                            if ( hasNpcAttached ) {
+                                // Separate ordinary VOBs attached to NPCs (e.g. brooms, tools, use-items)
+                                // so they skip ground snow and follow the owning NPC's active weather.
+                                std::vector<VobInstanceInfo> regularInstances;
+                                std::vector<VobInstanceInfo> dryNpcAttachedInstances;
+                                std::vector<std::pair<const zCVob*, std::vector<VobInstanceInfo>>> weatherNpcAttachedGroups;
+                                regularInstances.reserve( smv->Instances.size() );
+                                for ( size_t instanceIndex = 0;
+                                    instanceIndex < smv->Instances.size(); ++instanceIndex ) {
+                                    const VobInfo* instanceVob = smv->InstanceVobs[instanceIndex];
+                                    const zCVob* owningNpc = (instanceVob && instanceVob->Vob)
+                                        ? GetAttachedNpcVob( instanceVob->Vob ) : nullptr;
+                                    if ( !owningNpc ) {
+                                        regularInstances.push_back( smv->Instances[instanceIndex] );
+                                        continue;
+                                    }
+                                    bool useNpcWeather = false;
+                                    if ( hasActiveActorWeather ) {
+                                        float actorSnow = 0.0f;
+                                        float actorWet = 0.0f;
+                                        Engine::GAPI->GetActorWeatherState( owningNpc, actorSnow, actorWet );
+                                        useNpcWeather = (actorSnow > 0.004f || actorWet > 0.004f);
+                                    }
+                                    if ( !useNpcWeather ) {
+                                        dryNpcAttachedInstances.push_back( smv->Instances[instanceIndex] );
+                                        continue;
+                                    }
+                                    bool grouped = false;
+                                    for ( auto& group : weatherNpcAttachedGroups ) {
+                                        if ( group.first == owningNpc ) {
+                                            group.second.push_back( smv->Instances[instanceIndex] );
+                                            grouped = true;
+                                            break;
+                                        }
+                                    }
+                                    if ( !grouped ) {
+                                        std::vector<VobInstanceInfo> groupInstances;
+                                        groupInstances.push_back( smv->Instances[instanceIndex] );
+                                        weatherNpcAttachedGroups.emplace_back( owningNpc, std::move( groupInstances ) );
+                                    }
+                                }
+                                appendCachedVisual( smv, std::move( regularInstances ), false );
+                                appendCachedVisual( smv, std::move( dryNpcAttachedInstances ), false, false, true, nullptr );
+                                for ( auto& group : weatherNpcAttachedGroups ) {
+                                    appendCachedVisual( smv, std::move( group.second ), false, false, true, group.first );
+                                }
+                                continue;
+                            }
+                        }
                         if ( !scopedWindowVisual
                             || smv->InstanceVobs.size() != smv->Instances.size() ) {
                             appendCachedVisual( smv,
@@ -11847,6 +11910,7 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
             MaterialInfo* lastMatInfo = nullptr;
             bool lastSnowMatGroup = false;
             float lastMaterialClassMarker = 999.0f;
+            const zCVob* lastAttachedNpcVob = nullptr;
             bool lastOilLampEmissiveTexture = false;
             bool lastWindowGlassSplit = false;
 
@@ -11870,8 +11934,13 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                     const auto* cachedVisual = &cache.vobVisuals[drawItem.VisualIndex];
                     const MeshKey& meshKey = drawItem.Mesh;
                     MeshInfo* meshInfo = drawItem.MeshEntry;
-                    const float materialClassMarker = IsTwoSidedBacklitVegetationVisual(
-                        cachedVisual->Visual->VisualName ) ? -2.0f : WATER_VOB_MATERIAL_CLASS_MARKER;
+                    const bool isNpcAttached = cachedVisual->IsNpcAttached;
+                    const zCVob* attachedNpcVob = isNpcAttached ? cachedVisual->AttachedNpcVob : nullptr;
+                    const float materialClassMarker = isNpcAttached
+                        ? (attachedNpcVob ? -1.25f : -1.0f)
+                        : (IsTwoSidedBacklitVegetationVisual(
+                            cachedVisual->Visual->VisualName ) ? -2.0f : WATER_VOB_MATERIAL_CLASS_MARKER);
+                    const bool npcWeatherActive = (materialClassMarker < -1.10f && materialClassMarker > -1.45f);
                     zCTexture* tx = meshKey.Material ? meshKey.Material->GetAniTexture() : nullptr;
                     const bool isScopedWindowMaterial = IsCityWindowFeatureReady()
                         && IsWindowGlassMaterial( cachedVisual->Visual, tx );
@@ -12002,6 +12071,7 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                         srv[3] = GetParallaxDisplacementSRV( surface, info );
 
                         const bool materialMarkerChanged = materialClassMarker != lastMaterialClassMarker;
+                        const bool attachedNpcChanged = npcWeatherActive && (attachedNpcVob != lastAttachedNpcVob);
                         const bool oilLampMarkerChanged = oilLampEmissiveTexture != lastOilLampEmissiveTexture;
                         const bool windowGlassMarkerChanged = isWindowGlass != lastWindowGlassSplit;
                         // Material data decides whether a real normalmap participates; no wet distortion fallback is used.
@@ -12011,6 +12081,7 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                             || lastFxTex != srv[2]
                             || lastDispTex != srv[3]
                             || materialMarkerChanged
+                            || attachedNpcChanged
                             || oilLampMarkerChanged
                             || windowGlassMarkerChanged ) {
 
@@ -12020,6 +12091,7 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                             lastFxTex = srv[2];
                             lastDispTex = srv[3];
                             lastMaterialClassMarker = materialClassMarker;
+                            lastAttachedNpcVob = attachedNpcVob;
                             lastOilLampEmissiveTexture = oilLampEmissiveTexture;
                             lastWindowGlassSplit = isWindowGlass;
 
@@ -12053,7 +12125,7 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
 
                                 const bool isSnowMatGroup = meshKey.Material
                                     && meshKey.Material->GetMatGroup() == zMAT_GROUP_SNOW;
-                                if ( info && (materialMarkerChanged || oilLampMarkerChanged || windowGlassMarkerChanged
+                                if ( info && (materialMarkerChanged || attachedNpcChanged || oilLampMarkerChanged || windowGlassMarkerChanged
                                     || isSnowMatGroup != lastSnowMatGroup
                                     || !info->IsSame( lastMatInfo )) ) {
                                     auto materialBuffer = GetEffectiveMaterialBuffer(
@@ -12061,6 +12133,15 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
                                         isWindowGlass, isSnowMatGroup );
                                     if ( materialClassMarker != 0.0f ) {
                                         materialBuffer.Color.w = materialClassMarker;
+                                    }
+                                    if ( npcWeatherActive ) {
+                                        float actorSnow = 0.0f;
+                                        float actorWet = 0.0f;
+                                        if ( attachedNpcVob ) {
+                                            Engine::GAPI->GetActorWeatherState( attachedNpcVob, actorSnow, actorWet );
+                                        }
+                                        materialBuffer.WetGroundSSRStrength = actorSnow;
+                                        materialBuffer.Padding2 = actorWet;
                                     }
                                     BindPerObjectMaterialCB( materialInfoSlot, &materialBuffer, sizeof( materialBuffer ) );
 

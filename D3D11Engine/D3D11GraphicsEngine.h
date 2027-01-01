@@ -647,6 +647,8 @@ private:
             unsigned int                 StartInstanceNum = 0;
             bool                         WindowFallbackOpaque = false;
             bool                         VegetationCardCull = false;
+            bool                         IsNpcAttached = false;
+            const zCVob*                 AttachedNpcVob = nullptr;
         };
 
         struct SortKeyBuilder {

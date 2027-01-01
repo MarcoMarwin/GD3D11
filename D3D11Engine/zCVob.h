@@ -405,11 +405,15 @@ protected:
     }
 };
 
-inline bool IsNpcOrAttachedVob( zCVob* vob ) {
+inline zCVob* GetAttachedNpcVob( zCVob* vob ) {
     for ( zCVob* current = vob; current; current = current->GetVobParent() ) {
         if ( current->GetVobType() == zVOB_TYPE_NSC ) {
-            return true;
+            return current;
         }
     }
-    return false;
+    return nullptr;
+}
+
+inline bool IsNpcOrAttachedVob( zCVob* vob ) {
+    return GetAttachedNpcVob( vob ) != nullptr;
 }
