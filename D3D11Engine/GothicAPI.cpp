@@ -9874,6 +9874,13 @@ void GothicAPI::UpdateFootprints() {
                                 state.RearLegs.RightNodeIndex = i;
                                 rightFootScore = footScore;
                             }
+                            if ( hasToe ) {
+                                if ( isLeft && state.RearLegs.LeftTipNodeIndex < 0 ) {
+                                    state.RearLegs.LeftTipNodeIndex = i;
+                                } else if ( isRight && state.RearLegs.RightTipNodeIndex < 0 ) {
+                                    state.RearLegs.RightTipNodeIndex = i;
+                                }
+                            }
                         }
                         if ( handScore > 0 ) {
                             if ( isLeft && handScore > leftHandScore ) {
@@ -9883,11 +9890,18 @@ void GothicAPI::UpdateFootprints() {
                                 state.FrontLegs.RightNodeIndex = i;
                                 rightHandScore = handScore;
                             }
+                            if ( hasFinger ) {
+                                if ( isLeft && state.FrontLegs.LeftTipNodeIndex < 0 ) {
+                                    state.FrontLegs.LeftTipNodeIndex = i;
+                                } else if ( isRight && state.FrontLegs.RightTipNodeIndex < 0 ) {
+                                    state.FrontLegs.RightTipNodeIndex = i;
+                                }
+                            }
                         }
                     }
                 }
 
-                auto computeNodeWorldPos = [&]( int nodeIdx, const XMMATRIX& xmWorld, XMFLOAT3& outPos ) -> bool {
+                auto computeNodeWorldTransform = [&]( int nodeIdx, const XMMATRIX& xmWorld, XMMATRIX& outWorldMat, XMFLOAT3& outPos ) -> bool {
                     zCModelNodeInst* node = nodeList->Array[nodeIdx];
                     if ( !node ) {
                         return false;
@@ -9901,8 +9915,9 @@ void GothicAPI::UpdateFootprints() {
                     for ( int k = depth - 1; k >= 0; --k ) {
                         objMat = XMMatrixMultiply( objMat, XMLoadFloat4x4( &chain[k]->Trafo ) );
                     }
+                    outWorldMat = xmWorld * objMat;
                     XMFLOAT4X4 finalWorld;
-                    XMStoreFloat4x4( &finalWorld, xmWorld * objMat );
+                    XMStoreFloat4x4( &finalWorld, outWorldMat );
                     outPos = XMFLOAT3( finalWorld.m[0][3], finalWorld.m[1][3], finalWorld.m[2][3] );
                     return std::isfinite( outPos.x ) && std::isfinite( outPos.y ) && std::isfinite( outPos.z );
                 };
@@ -9923,9 +9938,10 @@ void GothicAPI::UpdateFootprints() {
                         || limb.RightNodeIndex >= nodeList->NumInArray ) {
                         return false;
                     }
+                    XMMATRIX leftWorldMat, rightWorldMat;
                     XMFLOAT3 leftPos, rightPos;
-                    if ( !computeNodeWorldPos( limb.LeftNodeIndex, xmWorld, leftPos )
-                        || !computeNodeWorldPos( limb.RightNodeIndex, xmWorld, rightPos ) ) {
+                    if ( !computeNodeWorldTransform( limb.LeftNodeIndex, xmWorld, leftWorldMat, leftPos )
+                        || !computeNodeWorldTransform( limb.RightNodeIndex, xmWorld, rightWorldMat, rightPos ) ) {
                         return false;
                     }
                     const float leftGroundY = computePlaneY( leftPos.x, leftPos.z, centerGroundY );
@@ -9947,14 +9963,66 @@ void GothicAPI::UpdateFootprints() {
                         maxGroundRelY,
                         limb.MinObservedRelY + 22.0f * (std::max)( 1.0f, state.PrintScale ) );
 
+                    const float outwardNudge = (outwardAngle > 0.1f) ? (state.LateralSpread * 0.30f) : 0.0f;
+                    auto resolveLimbStampXZ = [&]( int baseNodeIdx, int tipNodeIdx, const XMMATRIX& baseWorldMat, const XMFLOAT3& basePos, float sideSign, bool evaluateTip, float& outX, float& outZ ) {
+                        outX = basePos.x;
+                        outZ = basePos.z;
+                        if ( tipNodeIdx >= 0 && tipNodeIdx != baseNodeIdx && tipNodeIdx < nodeList->NumInArray ) {
+                            if ( evaluateTip ) {
+                                zCModelNodeInst* baseNode = nodeList->Array[baseNodeIdx];
+                                zCModelNodeInst* tipNode = nodeList->Array[tipNodeIdx];
+                                XMFLOAT3 tipPos;
+                                bool gotTip = false;
+                                if ( tipNode && baseNode && tipNode->ParentNode == baseNode ) {
+                                    // Fast path: TOE0/FINGER is a direct child of FOOT/HAND in Gothic rigs.
+                                    XMFLOAT4X4 tipWorld;
+                                    XMStoreFloat4x4( &tipWorld, XMMatrixMultiply( baseWorldMat, XMLoadFloat4x4( &tipNode->Trafo ) ) );
+                                    tipPos = XMFLOAT3( tipWorld.m[0][3], tipWorld.m[1][3], tipWorld.m[2][3] );
+                                    gotTip = std::isfinite( tipPos.x ) && std::isfinite( tipPos.y ) && std::isfinite( tipPos.z );
+                                } else {
+                                    XMMATRIX tipWorldMat;
+                                    gotTip = computeNodeWorldTransform( tipNodeIdx, xmWorld, tipWorldMat, tipPos );
+                                }
+                                if ( gotTip ) {
+                                    const float dx = tipPos.x - basePos.x;
+                                    const float dz = tipPos.z - basePos.z;
+                                    const float lenSq = dx * dx + dz * dz;
+                                    const float maxFootLen = 45.0f * (std::max)( 1.0f, state.PrintScale );
+                                    if ( lenSq >= 1.0f && lenSq <= maxFootLen * maxFootLen ) {
+                                        // Center the print between ankle (FOOT/HAND) and ball/toes (TOE/FINGER).
+                                        outX = basePos.x + dx * 0.5f;
+                                        outZ = basePos.z + dz * 0.5f;
+                                    }
+                                }
+                            }
+                        } else if ( tipNodeIdx < 0 ) {
+                            const float forwardBias = 6.0f * footprintNormScale;
+                            outX = basePos.x + faceX * forwardBias;
+                            outZ = basePos.z + faceZ * forwardBias;
+                        }
+                        outX += faceZ * (sideSign * outwardNudge);
+                        outZ -= faceX * (sideSign * outwardNudge);
+                    };
+
+                    const bool evalLeftTip = landingThisFrame || limb.LeftDescending || (leftRelY <= groundThreshold + 8.0f);
+                    const bool evalRightTip = landingThisFrame || limb.RightDescending || (rightRelY <= groundThreshold + 8.0f);
+                    float leftStampX = leftPos.x;
+                    float leftStampZ = leftPos.z;
+                    float rightStampX = rightPos.x;
+                    float rightStampZ = rightPos.z;
+                    resolveLimbStampXZ( limb.LeftNodeIndex, limb.LeftTipNodeIndex, leftWorldMat, leftPos, -1.0f, evalLeftTip, leftStampX, leftStampZ );
+                    resolveLimbStampXZ( limb.RightNodeIndex, limb.RightTipNodeIndex, rightWorldMat, rightPos, 1.0f, evalRightTip, rightStampX, rightStampZ );
+                    const float leftStampGroundY = evalLeftTip ? computePlaneY( leftStampX, leftStampZ, leftGroundY ) : leftGroundY;
+                    const float rightStampGroundY = evalRightTip ? computePlaneY( rightStampX, rightStampZ, rightGroundY ) : rightGroundY;
+
                     if ( landingThisFrame ) {
                         const float landHeading = std::atan2( faceX, faceZ );
-                        auto emitLandBone = [&]( const XMFLOAT3& bp, float gy, bool isRight ) -> bool {
+                        auto emitLandBone = [&]( float sx, float gy, float sz, bool isRight ) -> bool {
                             if ( PendingFootprintStamps.size() >= MaxStampsPerFrame ) {
                                 return false;
                             }
                             FootprintStamp st;
-                            st.Position = XMFLOAT3( bp.x, gy, bp.z );
+                            st.Position = XMFLOAT3( sx, gy, sz );
                             st.HeadingRadians = landHeading + (isRight ? outwardAngle : -outwardAngle);
                             st.Scale = stampScale;
                             st.Strength = stampStrength;
@@ -9964,15 +10032,15 @@ void GothicAPI::UpdateFootprints() {
                             PendingFootprintStamps.push_back( st );
                             return true;
                         };
-                        if ( leftRelY <= groundThreshold && emitLandBone( leftPos, leftGroundY, false ) ) {
-                            recordLimbFootStamp( limb, false, leftPos.x, leftPos.z );
+                        if ( leftRelY <= groundThreshold && emitLandBone( leftStampX, leftStampGroundY, leftStampZ, false ) ) {
+                            recordLimbFootStamp( limb, false, leftStampX, leftStampZ );
                             limb.LeftPlanted = true;
                             limb.LeftPlantedRelY = leftRelY;
                         } else {
                             limb.LeftPlanted = false;
                         }
-                        if ( rightRelY <= groundThreshold && emitLandBone( rightPos, rightGroundY, true ) ) {
-                            recordLimbFootStamp( limb, true, rightPos.x, rightPos.z );
+                        if ( rightRelY <= groundThreshold && emitLandBone( rightStampX, rightStampGroundY, rightStampZ, true ) ) {
+                            recordLimbFootStamp( limb, true, rightStampX, rightStampZ );
                             limb.RightPlanted = true;
                             limb.RightPlantedRelY = rightRelY;
                         } else {
@@ -9982,6 +10050,12 @@ void GothicAPI::UpdateFootprints() {
                         limb.RightDescending = false;
                         limb.PrevLeftRelY = leftRelY;
                         limb.PrevRightRelY = rightRelY;
+                        limb.PrevLeftStampX = leftStampX;
+                        limb.PrevLeftStampZ = leftStampZ;
+                        limb.PrevLeftGroundY = leftStampGroundY;
+                        limb.PrevRightStampX = rightStampX;
+                        limb.PrevRightStampZ = rightStampZ;
+                        limb.PrevRightGroundY = rightStampGroundY;
                         limb.HasSample = true;
                         return true;
                     }
@@ -9989,6 +10063,12 @@ void GothicAPI::UpdateFootprints() {
                     if ( !limb.HasSample ) {
                         limb.PrevLeftRelY = leftRelY;
                         limb.PrevRightRelY = rightRelY;
+                        limb.PrevLeftStampX = leftStampX;
+                        limb.PrevLeftStampZ = leftStampZ;
+                        limb.PrevLeftGroundY = leftStampGroundY;
+                        limb.PrevRightStampX = rightStampX;
+                        limb.PrevRightStampZ = rightStampZ;
+                        limb.PrevRightGroundY = rightStampGroundY;
                         limb.HasSample = true;
                     } else {
                         if ( leftRelY < limb.PrevLeftRelY - 0.15f ) {
@@ -9998,40 +10078,36 @@ void GothicAPI::UpdateFootprints() {
                             limb.RightDescending = true;
                         }
 
-                        // Stamp at actual ground touchdown (local minimum after downward swing), independent of sideways terrain slope.
+                        // Stamp at actual ground touchdown (previous frame's local minimum after downward swing),
+                        // centered between ankle and toes so prints sit directly under the boot across all gaits.
                         // For bipeds (!TrackFrontLegs), an airborne swinging foot higher than the planted foot cannot stamp.
-                        const bool leftIsGroundFoot = state.TrackFrontLegs || (leftRelY <= rightRelY + 4.0f);
-                        const bool rightIsGroundFoot = state.TrackFrontLegs || (rightRelY <= leftRelY + 4.0f);
-                        const float outwardNudge = (outwardAngle > 0.1f) ? (state.LateralSpread * 0.30f) : 0.0f;
+                        const bool leftIsGroundFoot = state.TrackFrontLegs || (limb.PrevLeftRelY <= limb.PrevRightRelY + 4.0f);
+                        const bool rightIsGroundFoot = state.TrackFrontLegs || (limb.PrevRightRelY <= limb.PrevLeftRelY + 4.0f);
                         if ( limb.LeftDescending && leftRelY >= limb.PrevLeftRelY - 0.05f ) {
-                            const float leftStampX = leftPos.x - faceZ * outwardNudge;
-                            const float leftStampZ = leftPos.z + faceX * outwardNudge;
-                            if ( !limb.LeftPlanted && leftRelY <= groundThreshold && leftIsGroundFoot ) {
-                                if ( canStampLimbFoot( limb, false, leftStampX, leftStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
-                                    if ( emitFootStamp( limb, leftStampX, leftGroundY, leftStampZ, false, outwardAngle ) ) {
+                            if ( !limb.LeftPlanted && limb.PrevLeftRelY <= groundThreshold && leftIsGroundFoot ) {
+                                if ( canStampLimbFoot( limb, false, limb.PrevLeftStampX, limb.PrevLeftStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
+                                    if ( emitFootStamp( limb, limb.PrevLeftStampX, limb.PrevLeftGroundY, limb.PrevLeftStampZ, false, outwardAngle ) ) {
                                         limb.LeftPlanted = true;
-                                        limb.LeftPlantedRelY = leftRelY;
+                                        limb.LeftPlantedRelY = limb.PrevLeftRelY;
                                     }
                                 } else {
                                     // Suppress jitter re-triggers in the same stance phase without resetting plant state.
                                     limb.LeftPlanted = true;
-                                    limb.LeftPlantedRelY = leftRelY;
+                                    limb.LeftPlantedRelY = limb.PrevLeftRelY;
                                 }
                             }
                             limb.LeftDescending = false;
                         }
                         if ( limb.RightDescending && rightRelY >= limb.PrevRightRelY - 0.05f ) {
-                            const float rightStampX = rightPos.x + faceZ * outwardNudge;
-                            const float rightStampZ = rightPos.z - faceX * outwardNudge;
-                            if ( !limb.RightPlanted && rightRelY <= groundThreshold && rightIsGroundFoot ) {
-                                if ( canStampLimbFoot( limb, true, rightStampX, rightStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
-                                    if ( emitFootStamp( limb, rightStampX, rightGroundY, rightStampZ, true, outwardAngle ) ) {
+                            if ( !limb.RightPlanted && limb.PrevRightRelY <= groundThreshold && rightIsGroundFoot ) {
+                                if ( canStampLimbFoot( limb, true, limb.PrevRightStampX, limb.PrevRightStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
+                                    if ( emitFootStamp( limb, limb.PrevRightStampX, limb.PrevRightGroundY, limb.PrevRightStampZ, true, outwardAngle ) ) {
                                         limb.RightPlanted = true;
-                                        limb.RightPlantedRelY = rightRelY;
+                                        limb.RightPlantedRelY = limb.PrevRightRelY;
                                     }
                                 } else {
                                     limb.RightPlanted = true;
-                                    limb.RightPlantedRelY = rightRelY;
+                                    limb.RightPlantedRelY = limb.PrevRightRelY;
                                 }
                             }
                             limb.RightDescending = false;
@@ -10048,6 +10124,12 @@ void GothicAPI::UpdateFootprints() {
 
                         limb.PrevLeftRelY = leftRelY;
                         limb.PrevRightRelY = rightRelY;
+                        limb.PrevLeftStampX = leftStampX;
+                        limb.PrevLeftStampZ = leftStampZ;
+                        limb.PrevLeftGroundY = leftStampGroundY;
+                        limb.PrevRightStampX = rightStampX;
+                        limb.PrevRightStampZ = rightStampZ;
+                        limb.PrevRightGroundY = rightStampGroundY;
                     }
                     return true;
                 };

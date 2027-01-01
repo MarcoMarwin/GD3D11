@@ -1137,10 +1137,18 @@ private:
         struct LimbPairState {
             int LeftNodeIndex = -1;
             int RightNodeIndex = -1;
+            int LeftTipNodeIndex = -1;
+            int RightTipNodeIndex = -1;
             bool LeftPlanted = false;
             bool RightPlanted = false;
             float PrevLeftRelY = 0.0f;
             float PrevRightRelY = 0.0f;
+            float PrevLeftStampX = 0.0f;
+            float PrevLeftStampZ = 0.0f;
+            float PrevLeftGroundY = 0.0f;
+            float PrevRightStampX = 0.0f;
+            float PrevRightStampZ = 0.0f;
+            float PrevRightGroundY = 0.0f;
             float LeftPlantedRelY = 0.0f;
             float RightPlantedRelY = 0.0f;
             bool LeftDescending = false;
