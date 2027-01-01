@@ -9388,6 +9388,8 @@ void GothicAPI::UpdateFootprints() {
     FootprintLastFrame = frame;
 
     ++FootprintUpdateSerial;
+    const float frameDtRaw = GetDeltaTime();
+    const float frameDt = std::isfinite( frameDtRaw ) ? std::clamp( frameDtRaw, 0.0f, 0.25f ) : 0.0f;
     const XMFLOAT3 cameraPosition = GetCameraPosition();
     constexpr float MaxActorDistance = 2400.0f;
     constexpr float MaxActorDistanceSq = MaxActorDistance * MaxActorDistance;
@@ -9555,6 +9557,12 @@ void GothicAPI::UpdateFootprints() {
         const float moveDZ = position.z - state.Position.z;
         const float moveDistance = std::sqrt( moveDX * moveDX + moveDZ * moveDZ );
         state.Position = position;
+        if ( moveDistance > 300.0f ) {
+            state.SmoothedSpeed = 0.0f;
+        } else if ( frameDt > 0.0f ) {
+            const float instSpeed = moveDistance / frameDt;
+            state.SmoothedSpeed += (instSpeed - state.SmoothedSpeed) * (1.0f - std::exp( -10.0f * frameDt ));
+        }
 
         auto canStampLimbFoot = [&]( const GothicAPI::FootprintActorState::LimbPairState& limb, bool isRightFoot, float footX, float footZ, float minDistSq, DWORD minCooldownMS ) -> bool {
             const bool hasPrev = isRightFoot ? limb.HasRightStamp : limb.HasLeftStamp;
@@ -9948,6 +9956,24 @@ void GothicAPI::UpdateFootprints() {
                     const float rightGroundY = computePlaneY( rightPos.x, rightPos.z, centerGroundY );
                     const float leftRelY = leftPos.y - leftGroundY;
                     const float rightRelY = rightPos.y - rightGroundY;
+                    const float maxFootSpeed = (std::max)( 80.0f, 0.4f * state.SmoothedSpeed );
+                    float leftFootSpeed = 0.0f;
+                    float rightFootSpeed = 0.0f;
+                    if ( limb.HasLastPos && frameDt > 0.0f ) {
+                        const float ldx = leftPos.x - limb.LeftLastX;
+                        const float ldz = leftPos.z - limb.LeftLastZ;
+                        const float rdx = rightPos.x - limb.RightLastX;
+                        const float rdz = rightPos.z - limb.RightLastZ;
+                        leftFootSpeed = std::sqrt( ldx * ldx + ldz * ldz ) / frameDt;
+                        rightFootSpeed = std::sqrt( rdx * rdx + rdz * rdz ) / frameDt;
+                    }
+                    const bool leftFootSettled = !limb.HasLastPos || frameDt <= 0.0f || (leftFootSpeed <= maxFootSpeed);
+                    const bool rightFootSettled = !limb.HasLastPos || frameDt <= 0.0f || (rightFootSpeed <= maxFootSpeed);
+                    limb.LeftLastX = leftPos.x;
+                    limb.LeftLastZ = leftPos.z;
+                    limb.RightLastX = rightPos.x;
+                    limb.RightLastZ = rightPos.z;
+                    limb.HasLastPos = true;
                     const float frameMinRelY = (std::max)( 0.0f, (std::min)( leftRelY, rightRelY ) );
                     const bool actorTouchingGround = (actorBox.Max.y <= actorBox.Min.y)
                         || !std::isfinite( actorBottomY )
@@ -10050,12 +10076,6 @@ void GothicAPI::UpdateFootprints() {
                         limb.RightDescending = false;
                         limb.PrevLeftRelY = leftRelY;
                         limb.PrevRightRelY = rightRelY;
-                        limb.PrevLeftStampX = leftStampX;
-                        limb.PrevLeftStampZ = leftStampZ;
-                        limb.PrevLeftGroundY = leftStampGroundY;
-                        limb.PrevRightStampX = rightStampX;
-                        limb.PrevRightStampZ = rightStampZ;
-                        limb.PrevRightGroundY = rightStampGroundY;
                         limb.HasSample = true;
                         return true;
                     }
@@ -10063,12 +10083,6 @@ void GothicAPI::UpdateFootprints() {
                     if ( !limb.HasSample ) {
                         limb.PrevLeftRelY = leftRelY;
                         limb.PrevRightRelY = rightRelY;
-                        limb.PrevLeftStampX = leftStampX;
-                        limb.PrevLeftStampZ = leftStampZ;
-                        limb.PrevLeftGroundY = leftStampGroundY;
-                        limb.PrevRightStampX = rightStampX;
-                        limb.PrevRightStampZ = rightStampZ;
-                        limb.PrevRightGroundY = rightStampGroundY;
                         limb.HasSample = true;
                     } else {
                         if ( leftRelY < limb.PrevLeftRelY - 0.15f ) {
@@ -10078,39 +10092,43 @@ void GothicAPI::UpdateFootprints() {
                             limb.RightDescending = true;
                         }
 
-                        // Stamp at actual ground touchdown (previous frame's local minimum after downward swing),
-                        // centered between ankle and toes so prints sit directly under the boot across all gaits.
+                        // Stamp directly at the current frame's settled touchdown (matching Kirides' SnowTracks
+                        // footSpeed gate), centered between ankle and toes so fast/sliding NPC gaits never lag behind.
                         // For bipeds (!TrackFrontLegs), an airborne swinging foot higher than the planted foot cannot stamp.
-                        const bool leftIsGroundFoot = state.TrackFrontLegs || (limb.PrevLeftRelY <= limb.PrevRightRelY + 4.0f);
-                        const bool rightIsGroundFoot = state.TrackFrontLegs || (limb.PrevRightRelY <= limb.PrevLeftRelY + 4.0f);
+                        const bool leftIsGroundFoot = state.TrackFrontLegs || (leftRelY <= rightRelY + 4.0f);
+                        const bool rightIsGroundFoot = state.TrackFrontLegs || (rightRelY <= leftRelY + 4.0f);
                         if ( limb.LeftDescending && leftRelY >= limb.PrevLeftRelY - 0.05f ) {
-                            if ( !limb.LeftPlanted && limb.PrevLeftRelY <= groundThreshold && leftIsGroundFoot ) {
-                                if ( canStampLimbFoot( limb, false, limb.PrevLeftStampX, limb.PrevLeftStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
-                                    if ( emitFootStamp( limb, limb.PrevLeftStampX, limb.PrevLeftGroundY, limb.PrevLeftStampZ, false, outwardAngle ) ) {
+                            if ( limb.LeftPlanted || leftRelY > groundThreshold || !leftIsGroundFoot ) {
+                                limb.LeftDescending = false;
+                            } else if ( leftFootSettled ) {
+                                if ( canStampLimbFoot( limb, false, leftStampX, leftStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
+                                    if ( emitFootStamp( limb, leftStampX, leftStampGroundY, leftStampZ, false, outwardAngle ) ) {
                                         limb.LeftPlanted = true;
-                                        limb.LeftPlantedRelY = limb.PrevLeftRelY;
+                                        limb.LeftPlantedRelY = leftRelY;
                                     }
                                 } else {
                                     // Suppress jitter re-triggers in the same stance phase without resetting plant state.
                                     limb.LeftPlanted = true;
-                                    limb.LeftPlantedRelY = limb.PrevLeftRelY;
+                                    limb.LeftPlantedRelY = leftRelY;
                                 }
+                                limb.LeftDescending = false;
                             }
-                            limb.LeftDescending = false;
                         }
                         if ( limb.RightDescending && rightRelY >= limb.PrevRightRelY - 0.05f ) {
-                            if ( !limb.RightPlanted && limb.PrevRightRelY <= groundThreshold && rightIsGroundFoot ) {
-                                if ( canStampLimbFoot( limb, true, limb.PrevRightStampX, limb.PrevRightStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
-                                    if ( emitFootStamp( limb, limb.PrevRightStampX, limb.PrevRightGroundY, limb.PrevRightStampZ, true, outwardAngle ) ) {
+                            if ( limb.RightPlanted || rightRelY > groundThreshold || !rightIsGroundFoot ) {
+                                limb.RightDescending = false;
+                            } else if ( rightFootSettled ) {
+                                if ( canStampLimbFoot( limb, true, rightStampX, rightStampZ, minSameFootDistSq, MinSameFootCooldownMS ) ) {
+                                    if ( emitFootStamp( limb, rightStampX, rightStampGroundY, rightStampZ, true, outwardAngle ) ) {
                                         limb.RightPlanted = true;
-                                        limb.RightPlantedRelY = limb.PrevRightRelY;
+                                        limb.RightPlantedRelY = rightRelY;
                                     }
                                 } else {
                                     limb.RightPlanted = true;
-                                    limb.RightPlantedRelY = limb.PrevRightRelY;
+                                    limb.RightPlantedRelY = rightRelY;
                                 }
+                                limb.RightDescending = false;
                             }
-                            limb.RightDescending = false;
                         }
 
                         // Require a meaningful lift-off above touchdown/stance height so foot roll or bone jitter cannot double-stamp.
@@ -10124,12 +10142,6 @@ void GothicAPI::UpdateFootprints() {
 
                         limb.PrevLeftRelY = leftRelY;
                         limb.PrevRightRelY = rightRelY;
-                        limb.PrevLeftStampX = leftStampX;
-                        limb.PrevLeftStampZ = leftStampZ;
-                        limb.PrevLeftGroundY = leftStampGroundY;
-                        limb.PrevRightStampX = rightStampX;
-                        limb.PrevRightStampZ = rightStampZ;
-                        limb.PrevRightGroundY = rightStampGroundY;
                     }
                     return true;
                 };

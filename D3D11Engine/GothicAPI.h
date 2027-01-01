@@ -1143,12 +1143,11 @@ private:
             bool RightPlanted = false;
             float PrevLeftRelY = 0.0f;
             float PrevRightRelY = 0.0f;
-            float PrevLeftStampX = 0.0f;
-            float PrevLeftStampZ = 0.0f;
-            float PrevLeftGroundY = 0.0f;
-            float PrevRightStampX = 0.0f;
-            float PrevRightStampZ = 0.0f;
-            float PrevRightGroundY = 0.0f;
+            float LeftLastX = 0.0f;
+            float LeftLastZ = 0.0f;
+            float RightLastX = 0.0f;
+            float RightLastZ = 0.0f;
+            bool HasLastPos = false;
             float LeftPlantedRelY = 0.0f;
             float RightPlantedRelY = 0.0f;
             bool LeftDescending = false;
@@ -1170,6 +1169,7 @@ private:
                 LeftDescending = false;
                 RightDescending = false;
                 HasSample = false;
+                HasLastPos = false;
             }
 
             void ResetStampHistory() {
@@ -1179,6 +1179,7 @@ private:
         };
         LimbPairState RearLegs;
         LimbPairState FrontLegs;
+        float SmoothedSpeed = 0.0f;
         bool FootNodesSearched = false;
         bool WasStrafing = false;
         bool WasAirborne = false;

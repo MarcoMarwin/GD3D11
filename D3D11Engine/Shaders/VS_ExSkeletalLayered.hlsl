@@ -91,7 +91,9 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vTexcoord2 = Input.vTex1;
 	Output.vTexcoord = Input.vTex1;
 	Output.vDiffuse  = instance.PI_ModelColor;
-    float3 normalVS = mul(normal, (float3x3)mul(instance.M_World, PCR_View[Input.instanceID]));
+    // Use smooth bind-pose wedge normals for shading: vNormal lives in BoneIndices.x space only,
+    // so rotating it by a single bone causes hard seams at multi-bone shoulders/joints.
+    float3 normalVS = mul(Input.vBindPoseNormal, (float3x3)mul(instance.M_World, PCR_View[Input.instanceID]));
     Output.vNormalVS = (dot(normalVS, normalVS) > 1e-12f) ? normalize(normalVS) : float3(0.0f, 0.0f, 1.0f);
     Output.vViewPosition = mul(float4(positionWorld, 1), PCR_View[Input.instanceID]).xyz;
 	
