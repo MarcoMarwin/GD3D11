@@ -549,6 +549,7 @@ protected:
     INT2 m_scaledResolution;
     INT2 m_swapchainResolution;
 public:
+    enum class GrassSpellKind : uint8_t { Fire, Frost, Lightning };
     bool SupportsTiledDeferredUAVLoad() const { return !FeatureLevel10Compatibility && m_SupportsTiledDeferredUAVLoad; }
     bool CanUsePooledMaterialCB() const { return PerObjectMaterialInfoPooledBuffer && m_SupportsConstantBufferNoOverwrite && m_SupportsConstantBufferOffsetting; }
     bool CanUseDynamicConstantBufferPool() const { return m_DynamicCBPoolReady && DynamicConstantBufferPool && m_SupportsConstantBufferNoOverwrite && m_SupportsConstantBufferOffsetting; }
@@ -875,7 +876,6 @@ private:
     float m_FootprintTrackActiveSeconds = 0.0f;
     float m_FootprintFadeAccumSeconds = 0.0f;
     Microsoft::WRL::ComPtr<ID3D11BlendState> m_FootprintMaxBlendState;
-    enum class GrassSpellKind : uint8_t { Fire, Frost, Lightning };
     struct GrassBurnIgniter {
         XMFLOAT3 Pos = XMFLOAT3( 0.0f, 0.0f, 0.0f );
         GrassSpellKind Kind = GrassSpellKind::Fire;
