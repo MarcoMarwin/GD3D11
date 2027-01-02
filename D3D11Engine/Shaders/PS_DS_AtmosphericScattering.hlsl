@@ -214,6 +214,12 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
         AC_FootprintTrackOriginAndSize, AC_FootprintTrackEnabled,
         wsPosition, wsNormal, diffuse.rgb, preSnowDiffuse,
         snowCover, softSurfaceType, npcMaterial, footprintShadow, fpPerturbWS, wsViewDir, snowViewDist );
+    float grassBurnChar = 0.0f;
+    float3 grassBurnEmber = float3(0.0f, 0.0f, 0.0f);
+    PLS_ApplyGrassBurn(
+        SS_Linear, AC_BurnTrackParams,
+        wsPosition, wsNormal, twoSidedBacklitMaterial, softSurfaceType, npcMaterial,
+        AC_Time, diffuse.rgb, specIntensity, specPower, snowCover, grassBurnChar, grassBurnEmber );
     specIntensity = lerp(specIntensity, 0.22f, snowCover);
     specPower = lerp(specPower, 28.0f, snowCover);
     float fpSlopeStrength = saturate(length(fpPerturbWS) * 0.75f);
@@ -326,7 +332,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 
 	float sssSunWeight = saturate((AC_LightPos.y + 0.08f) * 3.0f) * AC_SunVisibility * GetRainSkyVisibility();
 	float sssMoonWeight = AC_MoonVisibility * 0.12f;
-	float sssLightWeight = max(sssSunWeight, sssMoonWeight) * (1.0f - grassSnowCollarMask * 0.88f);
+	float sssLightWeight = max(sssSunWeight, sssMoonWeight) * (1.0f - grassSnowCollarMask * 0.88f) * (1.0f - grassBurnChar * 0.90f);
 	float3 sssLightColor = moonLightActive ? float3(0.42f, 0.56f, 1.0f) : lightColor.rgb;
 	float materialBacklitMask = max(vegetationMask, twoSidedBacklitMaterial);
 	if (AC_EnableSSS > 0.5f && sssLightWeight > 0.001f && materialBacklitMask > 0.001f) {
@@ -374,6 +380,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 	// Atmospheric scattering affects reflected surface lighting, not light
 	// emitted by the lamp itself.
 	litPixel = ApplyAtmosphericScatteringGround(wsPosition, litPixel.rgb);
+	litPixel += grassBurnEmber;
 
 	// NW_MISC_OILLAMP_02 restores the linked point-light palette ID from gb3.w.
 	// VOB/NPC pixels use -(1 + palette) so the water pass can exclude them;

@@ -135,6 +135,11 @@ public:
         outEnabled = 0.0f;
     }
 
+    /** Updates grass-burn track map metadata exposed to AtmosphereConstantBuffer (AC_BurnTrackParams). */
+    virtual void GetBurnTrackParams( float4& outParams ) const {
+        outParams = float4( 0.0f, 0.0f, 1.0f, 0.0f );
+    }
+
     /** Creates a bufferobject for a shadowed point light */
     virtual XRESULT CreateShadowedPointLight( BaseShadowedPointLight** outPL, VobLightInfo* lightInfo, bool dynamic = false ) { return XR_SUCCESS; }
 

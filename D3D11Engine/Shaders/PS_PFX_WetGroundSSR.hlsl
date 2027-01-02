@@ -1255,7 +1255,7 @@ PS_OUTPUT PSMain(PS_INPUT input)
     float puddleBasePresence = saturate(
         puddleWaterMask * lerp(0.62f, 1.0f, puddleBodyMask));
     float puddleBaseBlend = puddleBasePresence
-        * lerp(0.14f, 0.24f, puddleBodyMask)
+        * lerp(0.18f, 0.34f, puddleBodyMask)
         * smoothstep(0.0f, 1.0f, 1.0f - puddleSnowBurial)
         * lerp(0.65f, 1.0f, 1.0f - snowAccum);
     float3 puddleTintColor = lerp(
@@ -1369,7 +1369,7 @@ PS_OUTPUT PSMain(PS_INPUT input)
             float waterReflectionCurve = lerp(0.16f, 0.56f, puddleFresnel);
             float iceReflectionCurve = lerp(0.24f, 0.72f, puddleFresnel);
             float surfaceReflectivity = lerp(waterReflectionCurve, iceReflectionCurve, frozenIcePresence);
-            surfaceReflectivity = lerp(surfaceReflectivity, max(surfaceReflectivity, 0.42f), puddleSSR.SsrHit * 0.50f);
+            surfaceReflectivity = lerp(surfaceReflectivity, max(surfaceReflectivity, 0.72f), puddleSSR.SsrHit * 0.85f);
             surfaceReflectivity = lerp(surfaceReflectivity, max(surfaceReflectivity, 0.84f), brightLightHighlight * 0.78f);
 
             float puddleEdgeFeather = smoothstep(0.01f, 0.25f, puddleWetMask);

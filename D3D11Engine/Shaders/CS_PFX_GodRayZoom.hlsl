@@ -141,13 +141,13 @@ void CSTemporal( uint3 DTid : SV_DispatchThreadID )
         valid *= 1.0f - smoothstep( depthThreshold, depthThreshold * 3.0f, depthDifference );
     }
     float3 history = max( TX_PreviousVolumetric.SampleLevel( SS_TemporalClamp, saturate( previousUV ), 0 ).rgb, 0.0f );
-    float3 clampMargin = max( (maxCurrent - minCurrent) * 0.22f, 0.0035f );
+    float3 clampMargin = max( (maxCurrent - minCurrent) * 0.30f, 0.0045f );
     history = clamp( history, minCurrent - clampMargin, maxCurrent + clampMargin );
     float currentDelta = length( current - meanCurrent );
     float localRange = length( maxCurrent - minCurrent );
     float localStability = 1.0f - smoothstep( 0.012f, max( localRange * 1.25f, 0.055f ), currentDelta );
     float historyWeight = saturate( GRV_HistoryWeight ) * valid * lerp( 0.55f, 1.0f, localStability );
-    float3 filteredCurrent = lerp( current, meanCurrent, 0.65f );
+    float3 filteredCurrent = lerp( current, meanCurrent, 0.80f );
     float3 resolved = lerp( filteredCurrent, history, historyWeight );
     OutputTexture[DTid.xy] = float4( max( resolved, 0.0f ), 1.0f );
     OutputDepth[DTid.xy] = depth;
@@ -234,20 +234,23 @@ void CSCombine( uint3 DTid : SV_DispatchThreadID )
                 }
             }
         }
+        float3 smoothFallback = max( TX_VolumetricGodRays.SampleLevel( SS_CombineClamp, fullUV, 0 ).rgb, 0.0f );
         if ( foundCompatible > 0.5f )
         {
-            volumetric = bestVolumetric;
+            // Blend gently with bilinear ds4 sample to avoid hard 4x4 blocky jumps on alpha-tested foliage.
+            float farSmoothBlend = (fullSky < 0.5f) ? (1.0f - smoothstep( 0.0010f, 0.0060f, fullDepth )) : 0.65f;
+            volumetric = lerp( bestVolumetric, smoothFallback, farSmoothBlend * 0.72f );
         }
         else if ( fullSky < 0.5f )
         {
             // Thin distant alpha-tested pine needles/twigs can fall inside sky-classified ds4 cells.
             // Smoothly bridge far foliage (~15-90m+) into the surrounding volumetric mist instead of dropping to 0.
             float farFoliageBlend = 1.0f - smoothstep( 0.0005f, 0.0035f, fullDepth );
-            volumetric = max( TX_VolumetricGodRays.SampleLevel( SS_CombineClamp, fullUV, 0 ).rgb, 0.0f ) * farFoliageBlend;
+            volumetric = smoothFallback * farFoliageBlend * 0.85f;
         }
         else
         {
-            volumetric = 0.0f;
+            volumetric = smoothFallback * 0.35f;
         }
     }
     float3 radialContribution = max( TX_RadialGodRays.SampleLevel( SS_CombineClamp, fullUV, 0 ).rgb, 0.0f );
@@ -265,8 +268,8 @@ void CSCombine( uint3 DTid : SV_DispatchThreadID )
         (dU <= 0.0000001f ? 1.0f : 0.0f) +
         (dD <= 0.0000001f ? 1.0f : 0.0f) );
     float skyEdgeSoftMask = (fullSky > 0.5f)
-        ? lerp( 0.62f, 1.0f, crossSkyAvg )
-        : (crossSkyAvg * 0.42f);
+        ? lerp( 0.72f, 1.0f, crossSkyAvg )
+        : (smoothstep( 0.25f, 1.0f, crossSkyAvg ) * 0.16f);
     float3 godRayOut = max( volumetric * volumetricContributionStrength + radialContribution * skyEdgeSoftMask * 0.54f, 0.0f );
     if ( max( godRayOut.r, max( godRayOut.g, godRayOut.b ) ) > 1.0e-4f )
     {
@@ -437,7 +440,8 @@ void CSVolumetric( uint3 DTid : SV_DispatchThreadID )
     // Keep Tyndall shafts focused along sharp shadow-to-sun borders without fogging open sunlit areas.
     float shaftContrastMask = smoothstep( 0.08f, 0.28f, litFraction ) * (1.0f - smoothstep( 0.56f, 0.82f, litFraction ));
     float obliqueAngleMask = (1.0f - smoothstep( 0.45f, 0.85f, cosTheta )) * smoothstep( -0.10f, 0.35f, cosTheta );
-    float obliqueShaftContribution = (!isSkyPixel ? 1.0f : 0.0f) * obliqueAngleMask * shaftContrastMask * boundaryScattering * lerp( 0.36f, 0.18f, daylightElev );
+    float obliqueSkyWeight = isSkyPixel ? 0.22f : 1.0f;
+    float obliqueShaftContribution = obliqueSkyWeight * obliqueAngleMask * shaftContrastMask * boundaryScattering * lerp( 0.14f, 0.07f, daylightElev );
     float3 goldenWarmTint = lerp( float3( 1.14f, 0.86f, 0.54f ), float3( 1.04f, 0.96f, 0.82f ), daylightElev );
     // GRV_SunVisibility (C++) and PS_PFX_Composition already apply the smooth sunrise/sunset horizon fade.
     float horizonGate = step( 0.0001f, GRV_LightDirectionWS.y );

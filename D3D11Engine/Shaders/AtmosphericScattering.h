@@ -97,6 +97,7 @@ cbuffer Atmosphere : register( b1 )
 	matrix AC_RainViewProjFar;
 	float4 AC_RainFarParams;
 	float4 AC_SnowHeat[8];
+	float4 AC_BurnTrackParams; // xy = originXZ (cm), z = worldSize (cm), w = enabled (1 or 0)
 };
 
 // The scale equation calculated by Vernier's Graphical Analysis

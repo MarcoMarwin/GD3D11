@@ -106,6 +106,8 @@ XRESULT D3D11LegacyDeferredShading::DrawPointlightLights(
     ID3D11ShaderResourceView* rainShadowFarSRV = (graphicsEngine->Effects && graphicsEngine->Effects->GetRainShadowmapFar())
         ? graphicsEngine->Effects->GetRainShadowmapFar()->GetShaderResView().Get() : nullptr;
     context->PSSetShaderResources( 22, 1, &rainShadowFarSRV );
+    ID3D11ShaderResourceView* grassBurnSRV = graphicsEngine->GetGrassBurnSRV();
+    context->PSSetShaderResources( 23, 1, &grassBurnSRV );
 
     ID3D11SamplerState* linearSampler = graphicsEngine->GetDefaultSamplerState();
     context->PSSetSamplers( 0, 1, &linearSampler );
@@ -264,6 +266,7 @@ XRESULT D3D11LegacyDeferredShading::DrawPointlightLights(
     context->PSSetShaderResources( 18, 1, &nullSRV );
     context->PSSetShaderResources( 19, 1, &nullSRV );
     context->PSSetShaderResources( 22, 1, &nullSRV );
+    context->PSSetShaderResources( 23, 1, &nullSRV );
 
     return XR_SUCCESS;
 }

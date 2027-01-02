@@ -603,6 +603,7 @@ struct AtmosphereConstantBuffer {
     XMFLOAT4X4 AC_RainViewProjFar;
     float4 AC_RainFarParams;
     float4 AC_SnowHeat[8]; // xyz = world pos, w = melt radius (cm); packed front, trailing w == 0
+    float4 AC_BurnTrackParams; // xy = originXZ (cm), z = worldSize (cm), w = enabled (1 or 0)
 };
 static_assert( sizeof( AtmosphereConstantBuffer ) % 16 == 0 );
 

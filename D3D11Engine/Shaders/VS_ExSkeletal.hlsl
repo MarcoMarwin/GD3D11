@@ -137,9 +137,18 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     float3 positionWorld = mul(float4(position + PI_ModelFatness * normal, 1), M_World).xyz;
     float3 prevPositionWorld = mul(float4(prevPosition + PI_ModelFatness * prevNormal, 1), M_PrevWorld).xyz;
 	
-	// Do not exclude lower-body regions (e.g. shoe tops); skin protection and upward normal gating
-	// in PointLightShadows.h handle selectivity while keeping vTexcoord2 skeletal packing intact.
+	// Keep head/shoulders and shoe tops eligible for snow while excluding the hip/coat-flap band
+	// on upright humanoid NPCs (prevents asymmetric bind-pose coat-flap snow patches).
+	// PI_Pad1.x == 1.0f for upright humanoids; 0.0f for creatures and lying/dead actors.
 	float npcUpperBodyGate = 1.0f;
+	if (PI_Pad1.x > 0.5f)
+	{
+		float3 actorOriginWorld = mul(float4(0.0f, 0.0f, 0.0f, 1.0f), M_World).xyz;
+		float heightAbovePelvis = positionWorld.y - actorOriginWorld.y;
+		float upperGate = smoothstep(22.0f, 38.0f, heightAbovePelvis);
+		float shoeGate = smoothstep(-68.0f, -82.0f, heightAbovePelvis);
+		npcUpperBodyGate = max(upperGate, shoeGate);
+	}
 
 	Output.vPosition = mul(float4(positionWorld,1), frame.M_ViewProj);
 	Output.vTexcoord2 = float2(-100.0f - npcUpperBodyGate, -100.0f);

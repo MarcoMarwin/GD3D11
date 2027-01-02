@@ -676,6 +676,9 @@ XRESULT GSky::RenderSky() {
             AtmosphereCB.AC_SnowHeat[i] = float4{};
         }
     }
+    float4 burnTrackParams( 0.0f, 0.0f, 1.0f, 0.0f );
+    Engine::GraphicsEngine->GetBurnTrackParams( burnTrackParams );
+    AtmosphereCB.AC_BurnTrackParams = burnTrackParams;
 
     //Engine::GraphicsEngine->DrawSky();
 

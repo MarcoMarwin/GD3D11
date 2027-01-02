@@ -34,6 +34,7 @@ enum class VShaderID : size_t {
     VS_FootprintScroll,
     VS_FootprintStamp,
     VS_UnderwaterBubbles,
+    VS_GrassBurnFlame,
     COUNT
 };
 
@@ -66,6 +67,7 @@ enum class PShaderID : size_t {
     PS_PFX_LowCloudComposite,
     PS_PFX_UnderwaterFinal,
     PS_UnderwaterBubbles,
+    PS_GrassBurnFlame,
     PS_PFX_Alpha_Blend,
     PS_PFX_CinemaScope,
     PS_PFX_LumConvert,

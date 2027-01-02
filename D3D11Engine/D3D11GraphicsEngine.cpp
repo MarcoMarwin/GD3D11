@@ -32,6 +32,7 @@
 #include "zCVobLight.h"
 #include "oCNPC.h"
 #include "oCGame.h"
+#include "oCVisFX.h"
 #include "zCBspTree.h"
 #include "zCMesh.h"
 #include <DDSTextureLoader.h>
@@ -344,6 +345,12 @@ namespace
         return false;
     }
 
+    // Unified Grass & Korn group shared by SSS, wind physics, and grass burn/scorch effects.
+    bool IsGrassOrKornVisual( const std::string& visualName ) {
+        const std::string stem = NormalizeVisualStemForMarker( visualName );
+        return IsGrass( stem ) || IsKorn( stem );
+    }
+
     // Visual-level feature evaluators:
     // 1. Grass Details culling: only true grass & low bushes are culled (farm fields stay intact).
     bool IsGrassDetailsCullVisual( const std::string& visualName ) {
@@ -353,14 +360,12 @@ namespace
 
     // 2. SSS (two-sided backlight transmission): both grass and wheat glow translucently in sunlight.
     bool IsTwoSidedBacklitVegetationVisual( const std::string& visualName ) {
-        const std::string stem = NormalizeVisualStemForMarker( visualName );
-        return IsGrass( stem ) || IsKorn( stem );
+        return IsGrassOrKornVisual( visualName );
     }
 
     // 3. Wind physics: both grass and wheat anchor to the terrain ground polygon and shear elastisch.
     bool IsGrassWindVisual( const std::string& visualName ) {
-        const std::string stem = NormalizeVisualStemForMarker( visualName );
-        return IsGrass( stem ) || IsKorn( stem );
+        return IsGrassOrKornVisual( visualName );
     }
 
     // Tree & bush foliage cards in RainShadowmap: skip permeable leaf canopies so snow
@@ -978,6 +983,9 @@ D3D11GraphicsEngine::~D3D11GraphicsEngine() {
     m_FootprintTrackMaps[0].reset();
     m_FootprintTrackMaps[1].reset();
     m_FootprintMaxBlendState.Reset();
+    ResetGrassBurnSystem();
+    m_GrassBurnSRV.Reset();
+    m_GrassBurnTexture.Reset();
     ReflectionCube.Reset();
     GothicDepthBufferStateInfo::DeleteCachedObjects();
     GothicBlendStateInfo::DeleteCachedObjects();
@@ -1100,6 +1108,8 @@ void D3D11GraphicsEngine::EnsureFrameVobVisibilityCollected() {
         std::sort( cache.visibleWindowVobs.begin(), cache.visibleWindowVobs.end(),
             std::less<VobInfo*>{} );
     }
+
+    CollectGrassBurnCandidates();
 }
 
 void D3D11GraphicsEngine::RebuildWindowCutoutVolumeCache() {
@@ -4236,6 +4246,42 @@ bool D3D11GraphicsEngine::BindUntexturedSkeletalMaterial( zCMaterial* mat, Skele
     return true;
 }
 
+namespace {
+    bool IsUprightHumanNpcForSnow( const SkeletalVobInfo* vi ) {
+        if ( !vi || !vi->Vob || vi->Vob->GetVobType() != zVOB_TYPE_NSC || !vi->VisualInfo ) {
+            return false;
+        }
+        const std::string& name = vi->VisualInfo->VisualName;
+        bool isHumanVisual = _strnicmp( name.c_str(), "HUM", 3 ) == 0
+            || _strnicmp( name.c_str(), "BABE", 4 ) == 0
+            || _strnicmp( name.c_str(), "SKELETON", 8 ) == 0;
+        if ( !isHumanVisual ) {
+            constexpr const char* kHumans = "humans";
+            for ( const char* p = name.c_str(); *p; ++p ) {
+                size_t i = 0;
+                while ( i < 6 && p[i] ) {
+                    const unsigned char c = (p[i] >= 'A' && p[i] <= 'Z')
+                        ? static_cast<unsigned char>(p[i] - 'A' + 'a')
+                        : static_cast<unsigned char>(p[i]);
+                    if ( c != static_cast<unsigned char>(kHumans[i]) ) {
+                        break;
+                    }
+                    ++i;
+                }
+                if ( i == 6 ) {
+                    isHumanVisual = true;
+                    break;
+                }
+            }
+        }
+        if ( !isHumanVisual ) {
+            return false;
+        }
+        const zTBBox3D box = vi->Vob->GetBBox();
+        return (box.Max.y - box.Min.y) > 100.0f;
+    }
+}
+
 XRESULT  D3D11GraphicsEngine::DrawSkeletalVertexNormals( SkeletalVobInfo* vi,
     const XMFLOAT4X4& world,
     const std::span<XMFLOAT4X4> transforms, float4 color, float fatness ) {
@@ -4332,6 +4378,7 @@ XRESULT D3D11GraphicsEngine::DrawSkeletalMesh( SkeletalVobInfo* vi,
     color.w = (vi && vi->Vob && vi->Vob->IsIndoorVob()) ? 0.05f : 1.0f;
     cb2.PI_ModelColor = color;
     cb2.PI_ModelFatness = fatness;
+    cb2.PI_Pad1.x = IsUprightHumanNpcForSnow( vi ) ? 1.0f : 0.0f;
     // Set PrevWorld for motion vectors (use current world if no previous is available)
     cb2.PrevWorld = vi->HasValidPrevTransforms ? vi->PrevWorldMatrix : world;
 
@@ -5056,6 +5103,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                     maskedColor.w = vi->Vob->IsIndoorVob() ? 0.05f : 1.0f;
                     cb2.PI_ModelColor = maskedColor;
                     cb2.PI_ModelFatness = fatness;
+                    cb2.PI_Pad1.x = IsUprightHumanNpcForSnow( vi ) ? 1.0f : 0.0f;
                     // Set PrevWorld for motion vectors (use current world if no previous is available)
                     cb2.PrevWorld = vi->HasValidPrevTransforms ? vi->PrevWorldMatrix : world;
 
@@ -6665,6 +6713,7 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
     Engine::GAPI->UpdateWaterDisplacement();
     Engine::GAPI->UpdateFootprints();
     UpdateFootprintTrackMap();
+    UpdateGrassBurnSystem();
     FrameTransparencyMeshes.clear();
     FrameTransparencyMeshesPortal.clear();
 
@@ -7375,6 +7424,7 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
                 // Draw stuff like candle-flames
                 DrawDecalList( decals, false, reactiveMaskRTV );
                 DrawMQuadMarks();
+                DrawGrassBurnFlames();
             };
         });
     }
@@ -15518,6 +15568,7 @@ void D3D11GraphicsEngine::OnWorldReset() {
         Effects->InvalidateActorExposure( nullptr );
     }
     m_FootprintFadeAccumSeconds = 0.0f;
+    ResetGrassBurnSystem();
 }
 
 /** Saves a screenshot */
@@ -16120,4 +16171,1156 @@ void D3D11GraphicsEngine::UpdateFootprintTrackMap() {
     // Keep AtmosphereCB footprint track params synchronized before deferred/forward lighting
     // passes read TX_FootprintTrackMap (DrawSky/RenderSky may run later in the frame).
     syncAtmosphereFootprintCB();
+}
+
+namespace {
+    constexpr UINT kGrassBurnRes = 256;
+    constexpr float kGrassBurnWorldSize = 4096.0f;
+    constexpr float kGrassBurnTexelSize = kGrassBurnWorldSize / static_cast<float>(kGrassBurnRes);
+    constexpr float kGrassBurnCellSize = 48.0f;
+    constexpr float kGrassBurnMaxSpreadRadius = 420.0f;
+    constexpr float kGrassBurnIgniteDistXZ = 145.0f;
+    constexpr float kGrassBurnIgniteDistY = 220.0f;
+    constexpr size_t kGrassBurnMaxCells = 1024;
+    constexpr size_t kGrassBurnMaxBlazes = 8;
+    constexpr size_t kGrassBurnMaxFlames = 128;
+    constexpr size_t kGrassBurnMaxCandidates = 512;
+
+    uint64_t MakeGrassBurnCellKey( int cx, int cz ) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32)
+            | static_cast<uint64_t>(static_cast<uint32_t>(cz));
+    }
+
+    float HashGrassBurnCell( int cx, int cz ) {
+        uint32_t h = static_cast<uint32_t>(cx) * 374761393u + static_cast<uint32_t>(cz) * 668265263u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        h = h ^ (h >> 16);
+        return static_cast<float>(h & 0xFFFFu) / 65535.0f;
+    }
+
+    unsigned char ToLowerAscii( char c ) {
+        return (c >= 'A' && c <= 'Z')
+            ? static_cast<unsigned char>(c - 'A' + 'a')
+            : static_cast<unsigned char>(c);
+    }
+
+    bool ContainsAsciiIgnoreCase( const char* haystack, const char* needle ) {
+        if ( !haystack || !needle || !needle[0] ) {
+            return false;
+        }
+        const size_t nlen = std::strlen( needle );
+        for ( const char* p = haystack; *p; ++p ) {
+            size_t i = 0;
+            while ( i < nlen && p[i] && ToLowerAscii( p[i] ) == ToLowerAscii( needle[i] ) ) {
+                ++i;
+            }
+            if ( i == nlen ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool IsExcludedSpellName( const char* name ) {
+        if ( !name || !name[0] ) {
+            return false;
+        }
+        return ContainsAsciiIgnoreCase( name, "heal" )
+            || ContainsAsciiIgnoreCase( name, "holy" )
+            || ContainsAsciiIgnoreCase( name, "sleep" )
+            || ContainsAsciiIgnoreCase( name, "charm" )
+            || ContainsAsciiIgnoreCase( name, "fear" )
+            || ContainsAsciiIgnoreCase( name, "shrink" )
+            || ContainsAsciiIgnoreCase( name, "tele" )
+            || ContainsAsciiIgnoreCase( name, "summon" )
+            || ContainsAsciiIgnoreCase( name, "transform" )
+            || ContainsAsciiIgnoreCase( name, "trf" )
+            || (ContainsAsciiIgnoreCase( name, "light" ) && !ContainsAsciiIgnoreCase( name, "lightn" ));
+    }
+
+    bool ClassifySpellName( const char* name, bool& outIsFrost, bool& outIsLightning ) {
+        outIsFrost = false;
+        outIsLightning = false;
+        if ( !name || !name[0] ) {
+            return false;
+        }
+        if ( ContainsAsciiIgnoreCase( name, "lightn" )
+            || ContainsAsciiIgnoreCase( name, "thunder" )
+            || ContainsAsciiIgnoreCase( name, "mfx_chain" )
+            || ContainsAsciiIgnoreCase( name, "spl_chain" )
+            || ContainsAsciiIgnoreCase( name, "spellfx_chain" )
+            || ContainsAsciiIgnoreCase( name, "zap" )
+            || ContainsAsciiIgnoreCase( name, "blitz" )
+            || ContainsAsciiIgnoreCase( name, "unwetter" )
+            || ContainsAsciiIgnoreCase( name, "electric" )
+            || ContainsAsciiIgnoreCase( name, "elektro" )
+            || ContainsAsciiIgnoreCase( name, "shock" )
+            || ContainsAsciiIgnoreCase( name, "schock" ) ) {
+            outIsLightning = true;
+            return true;
+        }
+        if ( ContainsAsciiIgnoreCase( name, "frost" )
+            || ContainsAsciiIgnoreCase( name, "freez" )
+            || ContainsAsciiIgnoreCase( name, "waterfist" )
+            || ContainsAsciiIgnoreCase( name, "waterwave" )
+            || ContainsAsciiIgnoreCase( name, "mfx_water" )
+            || ContainsAsciiIgnoreCase( name, "spl_water" )
+            || ContainsAsciiIgnoreCase( name, "spellfx_water" )
+            || ContainsAsciiIgnoreCase( name, "cold" )
+            || ContainsAsciiIgnoreCase( name, "geyser" )
+            || ContainsAsciiIgnoreCase( name, "icebolt" )
+            || ContainsAsciiIgnoreCase( name, "iceblock" )
+            || ContainsAsciiIgnoreCase( name, "icewave" )
+            || ContainsAsciiIgnoreCase( name, "icelance" )
+            || ContainsAsciiIgnoreCase( name, "icecube" )
+            || ContainsAsciiIgnoreCase( name, "spl_ice" )
+            || ContainsAsciiIgnoreCase( name, "mfx_ice" )
+            || ContainsAsciiIgnoreCase( name, "spellfx_ice" )
+            || ContainsAsciiIgnoreCase( name, "ice_" )
+            || _strnicmp( name, "ice", 3 ) == 0
+            || ContainsAsciiIgnoreCase( name, "eisblitz" )
+            || ContainsAsciiIgnoreCase( name, "eisblock" )
+            || ContainsAsciiIgnoreCase( name, "eiswelle" )
+            || ContainsAsciiIgnoreCase( name, "eislanze" )
+            || ContainsAsciiIgnoreCase( name, "eis_" )
+            || ContainsAsciiIgnoreCase( name, "_eis" )
+            || _strnicmp( name, "eis", 3 ) == 0 ) {
+            outIsFrost = true;
+            return true;
+        }
+        return false;
+    }
+
+    zCVob* FindVisualFXAncestor( zCVob* vob ) {
+        for ( zCVob* cur = vob; cur; cur = cur->GetVobParent() ) {
+            if ( cur->As<oCVisualFX>() ) {
+                return cur;
+            }
+        }
+        return nullptr;
+    }
+
+    bool ClassifySpellPfxVob( zCVob* pfxVob, bool allowFire, D3D11GraphicsEngine::GrassSpellKind& outKind ) {
+        if ( !pfxVob || !pfxVob->GetShowVisual() || !pfxVob->GetVisual() ) {
+            return false;
+        }
+        bool isFrost = false;
+        bool isLightning = false;
+        const char* vobName = pfxVob->GetObjectName();
+        if ( ClassifySpellName( vobName, isFrost, isLightning ) ) {
+            outKind = isLightning
+                ? D3D11GraphicsEngine::GrassSpellKind::Lightning
+                : D3D11GraphicsEngine::GrassSpellKind::Frost;
+            return true;
+        }
+        const char* visualName = pfxVob->GetVisual()->GetObjectName();
+        if ( ClassifySpellName( visualName, isFrost, isLightning ) ) {
+            outKind = isLightning
+                ? D3D11GraphicsEngine::GrassSpellKind::Lightning
+                : D3D11GraphicsEngine::GrassSpellKind::Frost;
+            return true;
+        }
+        auto* pfx = reinterpret_cast<zCParticleFX*>(pfxVob->GetVisual());
+        zCParticleEmitter* emitter = pfx->GetEmitter();
+        if ( !emitter ) {
+            return false;
+        }
+        zCTexture* tex = emitter->GetBaseVisTexture();
+        if ( !tex ) {
+            if ( zTParticle* first = pfx->GetFirstParticle() ) {
+                tex = emitter->GetVisTexture( first );
+            }
+        }
+        if ( !tex ) {
+            return false;
+        }
+        std::string name = tex->GetNameWithoutExt();
+        const size_t slash = name.find_last_of( "\\/" );
+        if ( slash != std::string::npos ) {
+            name.erase( 0, slash + 1 );
+        }
+        if ( allowFire && _strnicmp( name.c_str(), "humanburn", 9 ) == 0 ) {
+            outKind = D3D11GraphicsEngine::GrassSpellKind::Fire;
+            return true;
+        }
+        if ( ClassifySpellName( name.c_str(), isFrost, isLightning ) ) {
+            outKind = isLightning
+                ? D3D11GraphicsEngine::GrassSpellKind::Lightning
+                : D3D11GraphicsEngine::GrassSpellKind::Frost;
+            return true;
+        }
+        return false;
+    }
+}
+
+void D3D11GraphicsEngine::ResetGrassBurnSystem() {
+    m_GrassBurnCells.clear();
+    m_GrassBurnBlazes.clear();
+    m_GrassBurnIgniters.clear();
+    m_GrassBurnNearbyGrass.clear();
+    m_GrassBurnActiveFlames.clear();
+    m_GrassBurnSteamPuffs.clear();
+    m_GrassBurnHasContent = false;
+    m_GrassBurnDirty = false;
+    m_GrassBurnUploadAccum = 0.0f;
+    m_GrassBurnSpreadAccum = 0.0f;
+}
+
+void D3D11GraphicsEngine::GetBurnTrackParams( float4& outParams ) const {
+    const bool active = m_GrassBurnInitialized && m_GrassBurnHasContent && m_GrassBurnSRV != nullptr;
+    outParams = float4( m_GrassBurnOrigin.x, m_GrassBurnOrigin.y, kGrassBurnWorldSize, active ? 1.0f : 0.0f );
+}
+
+ID3D11ShaderResourceView* D3D11GraphicsEngine::GetGrassBurnSRV() const {
+    if ( !m_GrassBurnInitialized || !m_GrassBurnHasContent || !m_GrassBurnSRV ) {
+        return nullptr;
+    }
+    return m_GrassBurnSRV.Get();
+}
+
+void D3D11GraphicsEngine::CollectGrassBurnCandidates() {
+    m_GrassBurnIgniters.clear();
+    m_GrassBurnNearbyGrass.clear();
+
+    if ( !Engine::GAPI || Engine::GAPI->IsGamePaused() ) {
+        return;
+    }
+    const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
+    if ( !world || !world->BspTree || world->BspTree->GetBspTreeMode() == zBSP_MODE_INDOOR ) {
+        return;
+    }
+
+    // Collect temporary spell lights (IsVisualFXLight) and spell/burning-NPC PFX.
+    // Static campfires, braziers and torches have IsVisualFXLight == false and never trigger grass effects.
+    // Fire ignition requires dry/low-snow weather; Frost & Lightning also work in rain/snow.
+    const float rainWeight = Engine::GAPI->GetLiquidRainFXWeight();
+    const float snowAccum = Engine::GAPI->GetSnowAccumulation();
+    const bool canIgniteNow = (rainWeight <= 0.35f) && (snowAccum <= 0.45f);
+    constexpr size_t kMaxGrassSpellIgniters = 24;
+
+    // Collect spell/burning-NPC PFX first so sibling IsVisualFXLight vobs on the same oCVisualFX
+    // inherit the exact spell kind even when GetObjectName() is empty on runtime oCVisualFX instances.
+    std::vector<std::pair<zCVob*, GrassSpellKind>> matchedFxParents;
+    for ( zCVob* pfxVob : Engine::GAPI->GetParticleEffectVobs() ) {
+        GrassSpellKind kind = GrassSpellKind::Fire;
+        if ( !ClassifySpellPfxVob( pfxVob, canIgniteNow, kind ) ) {
+            continue;
+        }
+        m_GrassBurnIgniters.push_back( { pfxVob->GetPositionWorld(), kind } );
+        if ( zCVob* fxParent = FindVisualFXAncestor( pfxVob ) ) {
+            matchedFxParents.emplace_back( fxParent, kind );
+        }
+        if ( m_GrassBurnIgniters.size() >= kMaxGrassSpellIgniters ) {
+            break;
+        }
+    }
+
+    if ( m_GrassBurnIgniters.size() < kMaxGrassSpellIgniters ) {
+        for ( VobLightInfo* li : m_FrameLights ) {
+            if ( !li || !li->IsVisualFXLight || !li->Vob || !li->Vob->IsEnabled() ) {
+                continue;
+            }
+            bool matchedName = false;
+            bool excludedName = false;
+            bool isFrost = false;
+            bool isLightning = false;
+            zCVob* fxAncestor = nullptr;
+            for ( zCVob* cur = li->Vob; cur; cur = cur->GetVobParent() ) {
+                const char* objName = cur->GetObjectName();
+                if ( ClassifySpellName( objName, isFrost, isLightning ) ) {
+                    matchedName = true;
+                    break;
+                }
+                if ( IsExcludedSpellName( objName ) ) {
+                    excludedName = true;
+                }
+                if ( zCVisual* vis = cur->GetVisual() ) {
+                    const char* visName = vis->GetObjectName();
+                    if ( ClassifySpellName( visName, isFrost, isLightning ) ) {
+                        matchedName = true;
+                        break;
+                    }
+                    if ( IsExcludedSpellName( visName ) ) {
+                        excludedName = true;
+                    }
+                }
+                if ( cur->As<oCVisualFX>() ) {
+                    fxAncestor = cur;
+                    break;
+                }
+            }
+
+            // Skip duplicating an oCVisualFX that was already classified via its child PFX.
+            if ( fxAncestor ) {
+                bool alreadyFromPfx = false;
+                for ( const auto& entry : matchedFxParents ) {
+                    if ( entry.first == fxAncestor ) {
+                        alreadyFromPfx = true;
+                        break;
+                    }
+                }
+                if ( alreadyFromPfx ) {
+                    continue;
+                }
+            }
+
+            if ( matchedName ) {
+                m_GrassBurnIgniters.push_back( {
+                    li->Vob->GetPositionWorld(),
+                    isLightning ? GrassSpellKind::Lightning : GrassSpellKind::Frost
+                } );
+            } else if ( !excludedName ) {
+                const DWORD baseCol = li->StableLightColor != 0u ? li->StableLightColor : li->Vob->GetLightColor();
+                const unsigned int cr = (baseCol >> 16) & 0xFFu;
+                const unsigned int cg = (baseCol >> 8) & 0xFFu;
+                const unsigned int cb = baseCol & 0xFFu;
+
+                if ( canIgniteNow && cr >= 150u && cr * 100u >= cg * 108u && cr * 100u >= cb * 165u ) {
+                    m_GrassBurnIgniters.push_back( { li->Vob->GetPositionWorld(), GrassSpellKind::Fire } );
+                } else if ( (cb >= 195u && cr >= 115u && cb * 100u >= cr * 115u && cr * 100u >= cg * 98u)
+                    || (cb >= 235u && cr >= 145u && cg >= 165u && cb >= cr + 25u) ) {
+                    // Electric violet-blue or bright electric blue-white lightning hue
+                    // (mutually exclusive with deeper cyan frost and warm white light/heal).
+                    m_GrassBurnIgniters.push_back( { li->Vob->GetPositionWorld(), GrassSpellKind::Lightning } );
+                } else if ( cb >= 140u && cr < 145u && cb * 100u >= cr * 135u && cg * 100u >= cr * 95u && cb * 100u >= cg * 92u ) {
+                    // Cool saturated cyan-blue frost/ice hue.
+                    m_GrassBurnIgniters.push_back( { li->Vob->GetPositionWorld(), GrassSpellKind::Frost } );
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            if ( m_GrassBurnIgniters.size() >= kMaxGrassSpellIgniters ) {
+                break;
+            }
+        }
+    }
+
+    // Zero cost in the common case: skip scanning VOBs completely when no fire spell and no active burn exists.
+    if ( m_GrassBurnIgniters.empty() && m_GrassBurnCells.empty() ) {
+        return;
+    }
+
+    const bool needSpreadCandidates = !m_GrassBurnIgniters.empty();
+    bool hasBurningCells = false;
+    if ( !needSpreadCandidates ) {
+        for ( const auto& kv : m_GrassBurnCells ) {
+            if ( kv.second.State <= 1 ) {
+                hasBurningCells = true;
+                break;
+            }
+        }
+    }
+    if ( !needSpreadCandidates && !hasBurningCells ) {
+        return;
+    }
+
+    const float camRadiusSq = (kGrassBurnWorldSize * 0.55f) * (kGrassBurnWorldSize * 0.55f);
+    const XMFLOAT3 camPos = Engine::GAPI->GetCameraPosition();
+    constexpr float kNearIgniteRangeSq = 280.0f * 280.0f;
+    constexpr float kNearSpreadRangeSq = 180.0f * 180.0f;
+
+    m_GrassBurnNearbyGrass.reserve( 64 );
+    for ( VobInfo* vobInfo : m_CollectedCameraVobs ) {
+        if ( !vobInfo || !vobInfo->Vob || !vobInfo->VisualInfo || !vobInfo->Vob->GetShowVisual() ) {
+            continue;
+        }
+        if ( !IsGrassOrKornVisual( vobInfo->VisualInfo->VisualName ) ) {
+            continue;
+        }
+        const XMFLOAT3 pos = vobInfo->Vob->GetPositionWorld();
+        const float cdx = pos.x - camPos.x;
+        const float cdz = pos.z - camPos.z;
+        if ( cdx * cdx + cdz * cdz > camRadiusSq ) {
+            continue;
+        }
+        bool relevant = false;
+        for ( const GrassBurnIgniter& ig : m_GrassBurnIgniters ) {
+            const float dx = pos.x - ig.Pos.x;
+            const float dz = pos.z - ig.Pos.z;
+            if ( dx * dx + dz * dz <= kNearIgniteRangeSq && std::abs( pos.y - ig.Pos.y ) <= kGrassBurnIgniteDistY ) {
+                relevant = true;
+                break;
+            }
+        }
+        if ( !relevant ) {
+            for ( const auto& kv : m_GrassBurnCells ) {
+                if ( kv.second.State != 1 ) {
+                    continue;
+                }
+                const float cellX = (static_cast<float>(kv.second.CellX) + 0.5f) * kGrassBurnCellSize;
+                const float cellZ = (static_cast<float>(kv.second.CellZ) + 0.5f) * kGrassBurnCellSize;
+                const float dx = pos.x - cellX;
+                const float dz = pos.z - cellZ;
+                if ( dx * dx + dz * dz <= kNearSpreadRangeSq && std::abs( pos.y - kv.second.PosY ) <= 160.0f ) {
+                    relevant = true;
+                    break;
+                }
+            }
+        }
+        if ( relevant ) {
+            m_GrassBurnNearbyGrass.push_back( pos );
+            if ( m_GrassBurnNearbyGrass.size() >= kGrassBurnMaxCandidates ) {
+                break;
+            }
+        }
+    }
+}
+
+void D3D11GraphicsEngine::UploadGrassBurnMapIfNeeded( float dt ) {
+    if ( !Device || !Context || !m_GrassBurnHasContent || m_GrassBurnCells.empty() ) {
+        return;
+    }
+
+    m_GrassBurnUploadAccum += dt;
+    if ( !m_GrassBurnDirty ) {
+        return;
+    }
+    if ( m_GrassBurnUploadAccum < 0.05f && m_GrassBurnInitialized ) {
+        return;
+    }
+    m_GrassBurnUploadAccum = 0.0f;
+    m_GrassBurnDirty = false;
+
+    if ( !m_GrassBurnTexture || !m_GrassBurnSRV ) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = kGrassBurnRes;
+        td.Height = kGrassBurnRes;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if ( FAILED( Device->CreateTexture2D( &td, nullptr, m_GrassBurnTexture.ReleaseAndGetAddressOf() ) )
+            || !m_GrassBurnTexture ) {
+            m_GrassBurnHasContent = false;
+            return;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = td.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        if ( FAILED( Device->CreateShaderResourceView( m_GrassBurnTexture.Get(), &sd, m_GrassBurnSRV.ReleaseAndGetAddressOf() ) )
+            || !m_GrassBurnSRV ) {
+            m_GrassBurnTexture.Reset();
+            m_GrassBurnHasContent = false;
+            return;
+        }
+        m_GrassBurnInitialized = true;
+    }
+
+    const size_t pixelCount = static_cast<size_t>(kGrassBurnRes) * static_cast<size_t>(kGrassBurnRes);
+    if ( m_GrassBurnCPUImage.size() != pixelCount ) {
+        m_GrassBurnCPUImage.assign( pixelCount, 0u );
+    } else {
+        std::memset( m_GrassBurnCPUImage.data(), 0, pixelCount * sizeof( uint32_t ) );
+    }
+
+    const float invTexel = 1.0f / kGrassBurnTexelSize;
+    auto stampDisc = [&]( float wx, float wz, float radius, float charVal, float emberVal, float dryVal, float frostVal ) {
+        const float u = (wx - m_GrassBurnOrigin.x) * invTexel;
+        const float v = (wz - m_GrassBurnOrigin.y) * invTexel;
+        const int radTexels = static_cast<int>(std::ceil( radius * invTexel ));
+        const int cx = static_cast<int>(std::floor( u ));
+        const int cz = static_cast<int>(std::floor( v ));
+        if ( cx < -radTexels || cx >= static_cast<int>(kGrassBurnRes) + radTexels
+            || cz < -radTexels || cz >= static_cast<int>(kGrassBurnRes) + radTexels ) {
+            return;
+        }
+        const int x0 = (std::max)( 0, cx - radTexels );
+        const int x1 = (std::min)( static_cast<int>(kGrassBurnRes) - 1, cx + radTexels );
+        const int z0 = (std::max)( 0, cz - radTexels );
+        const int z1 = (std::min)( static_cast<int>(kGrassBurnRes) - 1, cz + radTexels );
+        for ( int z = z0; z <= z1; ++z ) {
+            const float dz = (static_cast<float>(z) + 0.5f - v) * kGrassBurnTexelSize;
+            uint32_t* row = m_GrassBurnCPUImage.data() + static_cast<size_t>(z) * kGrassBurnRes;
+            for ( int x = x0; x <= x1; ++x ) {
+                const float dx = (static_cast<float>(x) + 0.5f - u) * kGrassBurnTexelSize;
+                const float dist = std::sqrt( dx * dx + dz * dz );
+                if ( dist >= radius ) {
+                    continue;
+                }
+                const float t = 1.0f - (dist / radius);
+                const float falloff = t * t * (3.0f - 2.0f * t);
+                const uint32_t r = static_cast<uint32_t>(std::clamp( charVal * falloff * 255.0f, 0.0f, 255.0f ));
+                const uint32_t g = static_cast<uint32_t>(std::clamp( emberVal * falloff * 255.0f, 0.0f, 255.0f ));
+                const uint32_t b = static_cast<uint32_t>(std::clamp( dryVal * falloff * 255.0f, 0.0f, 255.0f ));
+                const uint32_t a = static_cast<uint32_t>(std::clamp( frostVal * falloff * 255.0f, 0.0f, 255.0f ));
+                const uint32_t cur = row[x];
+                const uint32_t nr = (std::max)( cur & 0xFFu, r );
+                const uint32_t ng = (std::max)( (cur >> 8) & 0xFFu, g );
+                const uint32_t nb = (std::max)( (cur >> 16) & 0xFFu, b );
+                const uint32_t na = (std::max)( (cur >> 24) & 0xFFu, a );
+                row[x] = nr | (ng << 8) | (nb << 16) | (na << 24);
+            }
+        }
+    };
+
+    constexpr float kStampRadius = 46.0f;
+    for ( const auto& kv : m_GrassBurnCells ) {
+        const GrassBurnCell& cell = kv.second;
+        const float wx = (static_cast<float>(cell.CellX) + 0.5f) * kGrassBurnCellSize;
+        const float wz = (static_cast<float>(cell.CellZ) + 0.5f) * kGrassBurnCellSize;
+        if ( cell.IsLightningScorch != 0 && cell.Char > 0.02f ) {
+            // Stamp a tight charred core plus 3-4 branching Lichtenberg scorch arms (similar to Impact.cpp).
+            // Radii stay >= 17.5 cm (> 1 texel at 16 cm/texel) so bilinear filtering yields continuous tapering veins.
+            stampDisc( wx, wz, 28.0f, cell.Char, cell.Ember, cell.Dry, 0.0f );
+            const int armCount = (cell.Seed < 0.5f) ? 3 : 4;
+            constexpr float kTwoPi = 6.2831853f;
+            for ( int a = 0; a < armCount; ++a ) {
+                const float hArm = HashGrassBurnCell( cell.CellX * 31 + a * 17, cell.CellZ * 29 - a * 13 );
+                float angle = cell.Seed * kTwoPi + (static_cast<float>(a) * kTwoPi / static_cast<float>(armCount)) + (hArm - 0.5f) * 0.85f;
+                const float armLen = 78.0f + hArm * 56.0f;
+                float px = wx;
+                float pz = wz;
+                int stepIdx = 0;
+                for ( float gone = 14.0f; gone <= armLen; gone += 14.0f, ++stepIdx ) {
+                    const float hStep = HashGrassBurnCell( cell.CellX * 13 + a * 97 + stepIdx * 7, cell.CellZ * 19 + stepIdx * 43 - a * 11 );
+                    angle += (hStep - 0.5f) * 0.72f;
+                    px += std::cos( angle ) * 14.0f;
+                    pz += std::sin( angle ) * 14.0f;
+                    const float norm = gone / armLen;
+                    const float segRadius = 24.0f + (17.5f - 24.0f) * norm;
+                    const float segStrength = 1.0f - 0.58f * norm;
+                    stampDisc( px, pz, segRadius, cell.Char * segStrength, cell.Ember * segStrength * 0.80f, cell.Dry * segStrength * 0.50f, 0.0f );
+                }
+            }
+            // Keep any frost dusting centered on the cell if frosted later.
+            if ( cell.Frost > 0.01f ) {
+                stampDisc( wx, wz, kStampRadius, 0.0f, 0.0f, 0.0f, cell.Frost );
+            }
+        } else {
+            stampDisc( wx, wz, kStampRadius, cell.Char, cell.Ember, cell.Dry, cell.Frost );
+        }
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if ( SUCCEEDED( Context->Map( m_GrassBurnTexture.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ) ) {
+        const size_t rowBytes = static_cast<size_t>(kGrassBurnRes) * sizeof( uint32_t );
+        byte* dst = static_cast<byte*>(mapped.pData);
+        const byte* src = reinterpret_cast<const byte*>(m_GrassBurnCPUImage.data());
+        for ( UINT y = 0; y < kGrassBurnRes; ++y ) {
+            std::memcpy( dst + static_cast<size_t>(y) * mapped.RowPitch, src + static_cast<size_t>(y) * rowBytes, rowBytes );
+        }
+        Context->Unmap( m_GrassBurnTexture.Get(), 0 );
+    }
+}
+
+void D3D11GraphicsEngine::UpdateGrassBurnSystem() {
+    if ( !Engine::GAPI ) {
+        return;
+    }
+
+    auto syncBurnCB = [&]() {
+        if ( GSky* sky = Engine::GAPI->GetSky() ) {
+            float4 params( 0.0f, 0.0f, 1.0f, 0.0f );
+            GetBurnTrackParams( params );
+            sky->GetAtmosphereCB().AC_BurnTrackParams = params;
+        }
+    };
+
+    const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
+    if ( !world || !world->BspTree || world->BspTree->GetBspTreeMode() == zBSP_MODE_INDOOR ) {
+        if ( !m_GrassBurnCells.empty() || !m_GrassBurnActiveFlames.empty() ) {
+            ResetGrassBurnSystem();
+        }
+        syncBurnCB();
+        return;
+    }
+
+    // Zero work when there are no active igniters, no active burn/char/frost cells, and no lingering steam.
+    if ( m_GrassBurnIgniters.empty() && m_GrassBurnCells.empty() && m_GrassBurnSteamPuffs.empty() ) {
+        m_GrassBurnActiveFlames.clear();
+        syncBurnCB();
+        return;
+    }
+
+    const float dt = Engine::GAPI->IsGamePaused() ? 0.0f : std::clamp( Engine::GAPI->GetDeltaTime(), 0.0f, 0.25f );
+
+    constexpr size_t kGrassBurnMaxSteamPuffs = 96;
+    auto spawnSteamPuffs = [&]( float wx, float wy, float wz, float seed, int count ) {
+        if ( dt <= 0.0f ) {
+            return;
+        }
+        for ( int i = 0; i < count; ++i ) {
+            if ( m_GrassBurnSteamPuffs.size() >= kGrassBurnMaxSteamPuffs ) {
+                m_GrassBurnSteamPuffs.erase( m_GrassBurnSteamPuffs.begin() );
+            }
+            const float pSeed = std::fmod( seed * 7.13f + static_cast<float>(i) * 0.371f, 1.0f );
+            const float angle = pSeed * 6.2831853f;
+            const float spread = 12.0f + pSeed * 22.0f;
+            GrassBurnSteamPuff puff;
+            puff.BasePos = XMFLOAT3( wx + std::cos( angle ) * spread, wy + 2.0f, wz + std::sin( angle ) * spread );
+            puff.Radius = 28.0f + pSeed * 18.0f;
+            puff.Age = 0.0f;
+            puff.MaxAge = 1.6f + (1.0f - pSeed) * 1.0f;
+            puff.Seed = pSeed;
+            m_GrassBurnSteamPuffs.push_back( puff );
+        }
+    };
+
+    for ( size_t i = 0; i < m_GrassBurnSteamPuffs.size(); ) {
+        m_GrassBurnSteamPuffs[i].Age += dt;
+        if ( m_GrassBurnSteamPuffs[i].Age >= m_GrassBurnSteamPuffs[i].MaxAge ) {
+            m_GrassBurnSteamPuffs.erase( m_GrassBurnSteamPuffs.begin() + static_cast<ptrdiff_t>(i) );
+        } else {
+            ++i;
+        }
+    }
+    const float rainWeight = Engine::GAPI->GetLiquidRainFXWeight();
+    const bool heavyRain = (rainWeight > 0.35f);
+    const XMFLOAT3 camPos = Engine::GAPI->GetCameraPosition();
+    const float newOriginX = std::floor( (camPos.x - kGrassBurnWorldSize * 0.5f) / kGrassBurnTexelSize ) * kGrassBurnTexelSize;
+    const float newOriginZ = std::floor( (camPos.z - kGrassBurnWorldSize * 0.5f) / kGrassBurnTexelSize ) * kGrassBurnTexelSize;
+    const bool originShifted = std::abs( newOriginX - m_GrassBurnOrigin.x ) >= kGrassBurnTexelSize
+        || std::abs( newOriginZ - m_GrassBurnOrigin.y ) >= kGrassBurnTexelSize;
+    if ( originShifted ) {
+        m_GrassBurnOrigin = XMFLOAT2( newOriginX, newOriginZ );
+        if ( !m_GrassBurnCells.empty() ) {
+            m_GrassBurnDirty = true;
+            m_GrassBurnUploadAccum = 0.05f;
+        }
+    }
+
+    auto tryAddCell = [&]( const XMFLOAT3& grassPos, float originX, float originZ, bool startBurning ) {
+        const int cx = static_cast<int>(std::floor( grassPos.x / kGrassBurnCellSize ));
+        const int cz = static_cast<int>(std::floor( grassPos.z / kGrassBurnCellSize ));
+        const uint64_t key = MakeGrassBurnCellKey( cx, cz );
+        auto it = m_GrassBurnCells.find( key );
+        if ( it != m_GrassBurnCells.end() ) {
+            if ( startBurning && it->second.State == 4 ) {
+                // Sustained direct fire melts frosted grass before it can dry and ignite.
+                if ( dt > 0.0f ) {
+                    it->second.Frost = (std::max)( 0.0f, it->second.Frost - dt * 2.5f );
+                    if ( it->second.Frost <= 0.05f ) {
+                        const float cellX = (static_cast<float>(it->second.CellX) + 0.5f) * kGrassBurnCellSize;
+                        const float cellZ = (static_cast<float>(it->second.CellZ) + 0.5f) * kGrassBurnCellSize;
+                        spawnSteamPuffs( cellX, it->second.PosY, cellZ, it->second.Seed, 2 );
+                        it->second.Frost = 0.0f;
+                        it->second.State = 0;
+                        it->second.IsLightningScorch = 0;
+                        it->second.Dry = (std::max)( it->second.Dry, 0.30f );
+                        it->second.Ember = 0.0f;
+                        it->second.Age = 0.0f;
+                    }
+                    m_GrassBurnDirty = true;
+                }
+            } else if ( startBurning && it->second.State == 0 ) {
+                it->second.State = 1;
+                it->second.IsLightningScorch = 0;
+                it->second.Age = 0.0f;
+                it->second.Ember = (std::max)( it->second.Ember, 0.65f );
+                if ( it->second.Char < 0.05f ) {
+                    it->second.CharHoldSeconds = 120.0f;
+                }
+                m_GrassBurnDirty = true;
+            }
+            return;
+        }
+        if ( m_GrassBurnCells.size() >= kGrassBurnMaxCells ) {
+            return;
+        }
+        const float seed = HashGrassBurnCell( cx, cz );
+        if ( seed < 0.14f ) {
+            // Leave occasional unburnt green tufts for an organic fire pattern.
+            return;
+        }
+        GrassBurnCell cell;
+        cell.CellX = cx;
+        cell.CellZ = cz;
+        cell.PosY = grassPos.y;
+        cell.OriginX = originX;
+        cell.OriginZ = originZ;
+        cell.Seed = seed;
+        cell.BurnDuration = 3.0f + seed * 2.2f;
+        cell.EmberDuration = 5.5f + (1.0f - seed) * 4.0f;
+        cell.CharHoldSeconds = 120.0f;
+        cell.State = startBurning ? 1 : 0;
+        cell.Dry = startBurning ? 0.85f : 0.18f;
+        cell.Ember = startBurning ? 0.72f : 0.0f;
+        cell.Char = startBurning ? 0.12f : 0.0f;
+        m_GrassBurnCells.emplace( key, cell );
+        m_GrassBurnHasContent = true;
+        m_GrassBurnDirty = true;
+    };
+
+    auto tryAddFrostCell = [&]( const XMFLOAT3& grassPos, float originX, float originZ ) {
+        const int cx = static_cast<int>(std::floor( grassPos.x / kGrassBurnCellSize ));
+        const int cz = static_cast<int>(std::floor( grassPos.z / kGrassBurnCellSize ));
+        const uint64_t key = MakeGrassBurnCellKey( cx, cz );
+        auto it = m_GrassBurnCells.find( key );
+        if ( it != m_GrassBurnCells.end() ) {
+            if ( it->second.State != 4 || it->second.Age > 0.2f || it->second.Frost < 0.99f ) {
+                it->second.State = 4;
+                it->second.Ember = 0.0f;
+                it->second.Frost = 1.0f;
+                it->second.Age = 0.0f;
+                m_GrassBurnDirty = true;
+            }
+            return;
+        }
+        if ( m_GrassBurnCells.size() >= kGrassBurnMaxCells ) {
+            return;
+        }
+        const float seed = HashGrassBurnCell( cx, cz );
+        if ( seed < 0.08f ) {
+            return;
+        }
+        GrassBurnCell cell;
+        cell.CellX = cx;
+        cell.CellZ = cz;
+        cell.PosY = grassPos.y;
+        cell.OriginX = originX;
+        cell.OriginZ = originZ;
+        cell.Seed = seed;
+        cell.State = 4;
+        cell.Frost = 1.0f;
+        m_GrassBurnCells.emplace( key, cell );
+        m_GrassBurnHasContent = true;
+        m_GrassBurnDirty = true;
+    };
+
+    auto tryAddLightningCell = [&]( const XMFLOAT3& grassPos, float originX, float originZ ) {
+        const int cx = static_cast<int>(std::floor( grassPos.x / kGrassBurnCellSize ));
+        const int cz = static_cast<int>(std::floor( grassPos.z / kGrassBurnCellSize ));
+        const uint64_t key = MakeGrassBurnCellKey( cx, cz );
+        auto it = m_GrassBurnCells.find( key );
+        if ( it != m_GrassBurnCells.end() ) {
+            const bool wasUnburnt = (it->second.Char < 0.05f);
+            it->second.Char = (std::max)( it->second.Char, 0.82f );
+            it->second.Dry = (std::max)( it->second.Dry, 0.35f );
+            if ( wasUnburnt ) {
+                it->second.CharHoldSeconds = 12.0f;
+            }
+            if ( it->second.State != 1 ) {
+                it->second.IsLightningScorch = 1;
+            }
+            if ( it->second.State == 4 ) {
+                // Lightning immediately flash-melts frost into a short scorch mark.
+                it->second.Frost = 0.0f;
+                it->second.State = 2;
+                it->second.Ember = (std::max)( it->second.Ember, 0.38f );
+                it->second.EmberDuration = 2.2f;
+                it->second.Age = 0.0f;
+            } else if ( it->second.State != 1 ) {
+                it->second.State = 2;
+                it->second.Ember = (std::max)( it->second.Ember, 0.38f );
+                if ( it->second.EmberDuration > 3.0f ) {
+                    it->second.EmberDuration = 2.2f;
+                }
+                it->second.Age = 0.0f;
+            }
+            m_GrassBurnDirty = true;
+            return;
+        }
+        if ( m_GrassBurnCells.size() >= kGrassBurnMaxCells ) {
+            return;
+        }
+        const float seed = HashGrassBurnCell( cx, cz );
+        if ( seed < 0.14f ) {
+            return;
+        }
+        GrassBurnCell cell;
+        cell.CellX = cx;
+        cell.CellZ = cz;
+        cell.PosY = grassPos.y;
+        cell.OriginX = originX;
+        cell.OriginZ = originZ;
+        cell.Seed = seed;
+        cell.State = 2;
+        cell.IsLightningScorch = 1;
+        cell.Dry = 0.35f;
+        cell.Char = 0.72f + seed * 0.22f;
+        cell.Ember = 0.38f;
+        cell.EmberDuration = 1.8f + seed * 0.9f;
+        cell.CharHoldSeconds = 12.0f;
+        m_GrassBurnCells.emplace( key, cell );
+        m_GrassBurnHasContent = true;
+        m_GrassBurnDirty = true;
+    };
+
+    // Apply active spell igniters to real Grass/Korn cells (and let Frost extinguish existing fires).
+    if ( !m_GrassBurnIgniters.empty() ) {
+        constexpr float kFrostExtinguishDistXZ = 190.0f;
+        constexpr float kFrostGrassDistXZ = 165.0f;
+        constexpr float kLightningGrassDistXZ = 155.0f;
+        for ( const GrassBurnIgniter& ig : m_GrassBurnIgniters ) {
+            if ( ig.Kind == GrassSpellKind::Frost ) {
+                for ( auto& kv : m_GrassBurnCells ) {
+                    GrassBurnCell& cell = kv.second;
+                    const float cellX = (static_cast<float>(cell.CellX) + 0.5f) * kGrassBurnCellSize;
+                    const float cellZ = (static_cast<float>(cell.CellZ) + 0.5f) * kGrassBurnCellSize;
+                    const float dx = cellX - ig.Pos.x;
+                    const float dz = cellZ - ig.Pos.z;
+                    if ( dx * dx + dz * dz <= kFrostExtinguishDistXZ * kFrostExtinguishDistXZ
+                        && std::abs( cell.PosY - ig.Pos.y ) <= kGrassBurnIgniteDistY ) {
+                        const uint8_t oldState = cell.State;
+                        if ( oldState != 4 || cell.Age > 0.2f || cell.Frost < 0.99f ) {
+                            if ( oldState == 1 || oldState == 2 ) {
+                                spawnSteamPuffs( cellX, cell.PosY, cellZ, cell.Seed, (oldState == 1) ? 3 : 2 );
+                            }
+                            cell.State = 4;
+                            cell.Ember = 0.0f;
+                            cell.Frost = 1.0f;
+                            cell.Age = 0.0f;
+                            m_GrassBurnDirty = true;
+                        }
+                    }
+                }
+                for ( const XMFLOAT3& gp : m_GrassBurnNearbyGrass ) {
+                    const float dx = gp.x - ig.Pos.x;
+                    const float dz = gp.z - ig.Pos.z;
+                    if ( dx * dx + dz * dz <= kFrostGrassDistXZ * kFrostGrassDistXZ
+                        && std::abs( gp.y - ig.Pos.y ) <= kGrassBurnIgniteDistY ) {
+                        tryAddFrostCell( gp, ig.Pos.x, ig.Pos.z );
+                    }
+                }
+                continue;
+            }
+
+            if ( ig.Kind == GrassSpellKind::Lightning ) {
+                for ( const XMFLOAT3& gp : m_GrassBurnNearbyGrass ) {
+                    const float dx = gp.x - ig.Pos.x;
+                    const float dz = gp.z - ig.Pos.z;
+                    if ( dx * dx + dz * dz <= kLightningGrassDistXZ * kLightningGrassDistXZ
+                        && std::abs( gp.y - ig.Pos.y ) <= kGrassBurnIgniteDistY ) {
+                        tryAddLightningCell( gp, ig.Pos.x, ig.Pos.z );
+                    }
+                }
+                continue;
+            }
+
+            if ( heavyRain || m_GrassBurnNearbyGrass.empty() ) {
+                continue;
+            }
+            bool foundGrassNearIgniter = false;
+            for ( const XMFLOAT3& gp : m_GrassBurnNearbyGrass ) {
+                const float dx = gp.x - ig.Pos.x;
+                const float dz = gp.z - ig.Pos.z;
+                if ( dx * dx + dz * dz <= kGrassBurnIgniteDistXZ * kGrassBurnIgniteDistXZ
+                    && std::abs( gp.y - ig.Pos.y ) <= kGrassBurnIgniteDistY ) {
+                    foundGrassNearIgniter = true;
+                    break;
+                }
+            }
+            if ( !foundGrassNearIgniter ) {
+                continue;
+            }
+            bool hasNearbyBlaze = false;
+            for ( auto& blaze : m_GrassBurnBlazes ) {
+                const float dx = blaze.OriginX - ig.Pos.x;
+                const float dz = blaze.OriginZ - ig.Pos.z;
+                if ( dx * dx + dz * dz <= 180.0f * 180.0f ) {
+                    blaze.Age = 0.0f;
+                    hasNearbyBlaze = true;
+                    break;
+                }
+            }
+            if ( !hasNearbyBlaze ) {
+                if ( m_GrassBurnBlazes.size() >= kGrassBurnMaxBlazes ) {
+                    m_GrassBurnBlazes.erase( m_GrassBurnBlazes.begin() );
+                }
+                m_GrassBurnBlazes.push_back( { ig.Pos.x, ig.Pos.z, 0.0f } );
+            }
+            for ( const XMFLOAT3& gp : m_GrassBurnNearbyGrass ) {
+                const float dx = gp.x - ig.Pos.x;
+                const float dz = gp.z - ig.Pos.z;
+                if ( dx * dx + dz * dz <= kGrassBurnIgniteDistXZ * kGrassBurnIgniteDistXZ
+                    && std::abs( gp.y - ig.Pos.y ) <= kGrassBurnIgniteDistY ) {
+                    tryAddCell( gp, ig.Pos.x, ig.Pos.z, true );
+                }
+            }
+        }
+    }
+
+    // Age blazes and expire old origins.
+    for ( size_t i = 0; i < m_GrassBurnBlazes.size(); ) {
+        m_GrassBurnBlazes[i].Age += dt;
+        if ( m_GrassBurnBlazes[i].Age > 30.0f ) {
+            m_GrassBurnBlazes.erase( m_GrassBurnBlazes.begin() + static_cast<ptrdiff_t>(i) );
+        } else {
+            ++i;
+        }
+    }
+
+    // Advance cell state machine (never burns forever).
+    m_GrassBurnSpreadAccum += dt;
+    const bool doSpread = !heavyRain && (m_GrassBurnSpreadAccum >= 0.45f) && !m_GrassBurnNearbyGrass.empty();
+    if ( doSpread ) {
+        m_GrassBurnSpreadAccum = 0.0f;
+    }
+
+    const float windLen = std::sqrt( g_windBuffer.windDir.x * g_windBuffer.windDir.x
+        + g_windBuffer.windDir.z * g_windBuffer.windDir.z );
+    const float windX = windLen > 0.01f ? g_windBuffer.windDir.x / windLen : 0.7f;
+    const float windZ = windLen > 0.01f ? g_windBuffer.windDir.z / windLen : 0.7f;
+
+    std::vector<GrassBurnCell> spreadSources;
+    m_GrassBurnActiveFlames.clear();
+
+    for ( auto it = m_GrassBurnCells.begin(); it != m_GrassBurnCells.end(); ) {
+        GrassBurnCell& cell = it->second;
+        if ( dt > 0.0f ) {
+            cell.Age += dt;
+
+            if ( cell.State == 0 ) {
+                if ( heavyRain ) {
+                    cell.Dry -= dt * 0.35f;
+                    if ( cell.Dry <= 0.01f ) {
+                        it = m_GrassBurnCells.erase( it );
+                        m_GrassBurnDirty = true;
+                        continue;
+                    }
+                } else {
+                    cell.Dry = std::clamp( cell.Dry + dt * 1.15f, 0.0f, 1.0f );
+                    if ( cell.Age >= 0.55f + cell.Seed * 0.45f ) {
+                        cell.State = 1;
+                        cell.Age = 0.0f;
+                        cell.Ember = 0.70f;
+                    }
+                }
+                m_GrassBurnDirty = true;
+            } else if ( cell.State == 1 ) {
+                const float burnRate = heavyRain ? 3.5f : 1.0f;
+                cell.Dry = 1.0f;
+                cell.Char = std::clamp( cell.Char + dt * (0.28f * burnRate), 0.0f, 0.90f );
+                cell.Ember = heavyRain
+                    ? (std::max)( 0.0f, cell.Ember - dt * 1.4f )
+                    : (0.78f + 0.22f * std::sin( cell.Age * 9.0f + cell.Seed * 19.0f ));
+                if ( heavyRain || cell.Age >= cell.BurnDuration ) {
+                    cell.State = 2;
+                    cell.Age = 0.0f;
+                } else if ( doSpread && cell.Age >= 0.45f ) {
+                    spreadSources.push_back( cell );
+                }
+                m_GrassBurnDirty = true;
+            } else if ( cell.State == 2 ) {
+                const float coolRate = heavyRain ? 3.0f : 1.0f;
+                cell.Char = std::clamp( cell.Char + dt * 0.08f, 0.0f, 1.0f );
+                cell.Ember = (std::max)( 0.0f, cell.Ember - dt * (coolRate / (std::max)( cell.EmberDuration, 1.0f )) );
+                if ( cell.Ember <= 0.01f ) {
+                    cell.Ember = 0.0f;
+                    cell.State = 3;
+                    cell.Age = 0.0f;
+                }
+                m_GrassBurnDirty = true;
+            } else if ( cell.State == 3 ) {
+                // Charred grass/soil lingers (shorter for lightning scorches) then gradually fades away.
+                const float charHoldSeconds = cell.CharHoldSeconds;
+                const float charFadeSeconds = (charHoldSeconds < 30.0f) ? 10.0f : 60.0f;
+                if ( cell.Age > charHoldSeconds ) {
+                    const float fadeT = 1.0f - (cell.Age - charHoldSeconds) / charFadeSeconds;
+                    if ( fadeT <= 0.01f ) {
+                        it = m_GrassBurnCells.erase( it );
+                        m_GrassBurnDirty = true;
+                        continue;
+                    }
+                    cell.Char = std::clamp( fadeT, 0.0f, 1.0f );
+                    cell.Dry = std::clamp( fadeT * 0.5f, 0.0f, 1.0f );
+                    m_GrassBurnDirty = true;
+                }
+            } else {
+                // Frosted grass/ground holds crisp rime ~18 s then melts smoothly over ~17 s (~35 s total).
+                constexpr float kFrostHoldSeconds = 18.0f;
+                constexpr float kFrostMeltSeconds = 17.0f;
+                if ( heavyRain ) {
+                    cell.Age += dt; // Warm rain melts rime twice as fast.
+                }
+                if ( cell.Age > kFrostHoldSeconds ) {
+                    const float fadeT = 1.0f - (cell.Age - kFrostHoldSeconds) / kFrostMeltSeconds;
+                    if ( fadeT <= 0.01f ) {
+                        cell.Frost = 0.0f;
+                        if ( cell.Char > 0.05f ) {
+                            cell.State = 3;
+                            cell.Age = 0.0f;
+                            m_GrassBurnDirty = true;
+                        } else {
+                            it = m_GrassBurnCells.erase( it );
+                            m_GrassBurnDirty = true;
+                            continue;
+                        }
+                    } else {
+                        cell.Frost = std::clamp( fadeT, 0.0f, 1.0f );
+                        m_GrassBurnDirty = true;
+                    }
+                }
+            }
+        }
+
+        if ( cell.State == 1 ) {
+            const float cx = (static_cast<float>(cell.CellX) + 0.5f) * kGrassBurnCellSize;
+            const float cz = (static_cast<float>(cell.CellZ) + 0.5f) * kGrassBurnCellSize;
+            const float lifeNorm = std::clamp( cell.Age / (std::max)( cell.BurnDuration, 0.5f ), 0.0f, 1.0f );
+            const float fadeIn = std::clamp( cell.Age / 0.35f, 0.0f, 1.0f );
+            const float fadeOut = 1.0f - std::clamp( (lifeNorm - 0.65f) / 0.35f, 0.0f, 1.0f );
+            const float intensity = fadeIn * fadeOut;
+            if ( intensity > 0.02f ) {
+                GrassBurnFlame flame;
+                flame.BasePos = XMFLOAT3( cx + (cell.Seed - 0.5f) * 16.0f, cell.PosY - 4.0f, cz + (std::fmod( cell.Seed * 7.3f, 1.0f ) - 0.5f) * 16.0f );
+                flame.HalfWidth = 24.0f + cell.Seed * 18.0f;
+                flame.Height = 52.0f + (1.0f - cell.Seed) * 46.0f;
+                flame.Intensity = intensity;
+                flame.Seed = cell.Seed;
+                m_GrassBurnActiveFlames.push_back( flame );
+            }
+        }
+        ++it;
+    }
+
+    if ( doSpread && !spreadSources.empty() ) {
+        for ( const GrassBurnCell& src : spreadSources ) {
+            const float sx = (static_cast<float>(src.CellX) + 0.5f) * kGrassBurnCellSize;
+            const float sz = (static_cast<float>(src.CellZ) + 0.5f) * kGrassBurnCellSize;
+            for ( const XMFLOAT3& gp : m_GrassBurnNearbyGrass ) {
+                const float ox = gp.x - src.OriginX;
+                const float oz = gp.z - src.OriginZ;
+                if ( ox * ox + oz * oz > kGrassBurnMaxSpreadRadius * kGrassBurnMaxSpreadRadius ) {
+                    continue;
+                }
+                const float dx = gp.x - sx;
+                const float dz = gp.z - sz;
+                const float distSq = dx * dx + dz * dz;
+                if ( distSq < 25.0f || std::abs( gp.y - src.PosY ) > 140.0f ) {
+                    continue;
+                }
+                const float dist = std::sqrt( distSq );
+                const float windDot = (dx * windX + dz * windZ) / dist;
+                const float maxStep = 105.0f + (std::max)( 0.0f, windDot ) * 48.0f;
+                if ( dist <= maxStep ) {
+                    tryAddCell( gp, src.OriginX, src.OriginZ, false );
+                }
+            }
+        }
+    }
+
+    if ( m_GrassBurnActiveFlames.size() > kGrassBurnMaxFlames ) {
+        std::sort( m_GrassBurnActiveFlames.begin(), m_GrassBurnActiveFlames.end(),
+            [&camPos]( const GrassBurnFlame& a, const GrassBurnFlame& b ) {
+                const float dax = a.BasePos.x - camPos.x;
+                const float daz = a.BasePos.z - camPos.z;
+                const float dbx = b.BasePos.x - camPos.x;
+                const float dbz = b.BasePos.z - camPos.z;
+                return (dax * dax + daz * daz) < (dbx * dbx + dbz * dbz);
+            } );
+        m_GrassBurnActiveFlames.resize( kGrassBurnMaxFlames );
+    }
+
+    m_GrassBurnHasContent = !m_GrassBurnCells.empty();
+    UploadGrassBurnMapIfNeeded( dt );
+    syncBurnCB();
+}
+
+void D3D11GraphicsEngine::DrawGrassBurnFlames() {
+    if ( Engine::IsShuttingDown() || !Engine::GAPI || !Context || !HDRBackBuffer || !GetDepthBuffer()
+        || (m_GrassBurnActiveFlames.empty() && m_GrassBurnSteamPuffs.empty()) ) {
+        return;
+    }
+
+    auto vs = ShaderManager ? ShaderManager->GetVShader( VShaderID::VS_GrassBurnFlame ) : nullptr;
+    auto ps = ShaderManager ? ShaderManager->GetPShader( PShaderID::PS_GrassBurnFlame ) : nullptr;
+    auto* cbPool = GetDynamicConstantBufferPool();
+    if ( !vs || !ps || !cbPool ) {
+        return;
+    }
+
+    struct GrassBurnFlameCB {
+        XMFLOAT4X4 GF_ViewProj;
+        XMFLOAT3   GF_CamRight;
+        float      GF_Time;
+        XMFLOAT3   GF_WindLean;
+        float      GF_Count;
+        XMFLOAT4   GF_FlamesPosSize[kGrassBurnMaxFlames];
+        XMFLOAT4   GF_FlamesParams[kGrassBurnMaxFlames];
+    };
+
+    const XMMATRIX view = Engine::GAPI->GetViewMatrixXM();
+    const XMMATRIX proj = XMLoadFloat4x4( &Engine::GAPI->GetProjectionMatrix() );
+    XMFLOAT4X4 viewProjMat = {};
+    XMStoreFloat4x4( &viewProjMat, XMMatrixMultiply( proj, view ) );
+    XMFLOAT4X4 vMat = {};
+    XMStoreFloat4x4( &vMat, view );
+    const XMFLOAT3 camRight( vMat._11, vMat._12, vMat._13 );
+    const float timeNow = Engine::GAPI->GetTimeSeconds();
+    const XMFLOAT3 windLean(
+        std::clamp( g_windBuffer.windDir.x * 0.35f, -0.6f, 0.6f ),
+        0.0f,
+        std::clamp( g_windBuffer.windDir.z * 0.35f, -0.6f, 0.6f ) );
+
+    auto& rs = Engine::GAPI->GetRendererState();
+    rs.DepthState.DepthBufferEnabled = true;
+    rs.DepthState.DepthWriteEnabled = false;
+    rs.DepthState.SetDirty();
+    rs.RasterizerState.CullMode = GothicRasterizerStateInfo::CM_CULL_NONE;
+    rs.RasterizerState.SetDirty();
+
+    Context->OMSetRenderTargets( 1, HDRBackBuffer->GetRenderTargetView().GetAddressOf(), GetDepthBuffer()->GetDepthStencilView().Get() );
+    Context->IASetInputLayout( nullptr );
+    Context->IASetPrimitiveTopology( D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+
+    SetActiveVertexShader( VShaderID::VS_GrassBurnFlame );
+    SetActivePixelShader( PShaderID::PS_GrassBurnFlame );
+    vs->Apply();
+    ps->Apply();
+
+    if ( !m_GrassBurnActiveFlames.empty() ) {
+        GrassBurnFlameCB cb = {};
+        cb.GF_ViewProj = viewProjMat;
+        cb.GF_CamRight = camRight;
+        cb.GF_Time = timeNow;
+        cb.GF_WindLean = windLean;
+        const UINT drawCount = static_cast<UINT>((std::min)( m_GrassBurnActiveFlames.size(), kGrassBurnMaxFlames ));
+        cb.GF_Count = static_cast<float>(drawCount);
+        for ( UINT i = 0; i < drawCount; ++i ) {
+            const GrassBurnFlame& f = m_GrassBurnActiveFlames[i];
+            cb.GF_FlamesPosSize[i] = XMFLOAT4( f.BasePos.x, f.BasePos.y, f.BasePos.z, f.HalfWidth );
+            cb.GF_FlamesParams[i] = XMFLOAT4( f.Intensity, f.Height, f.Seed, 0.0f );
+        }
+        const ConstantBufferAllocation alloc = cbPool->Allocate( &cb, sizeof( cb ) );
+        if ( alloc.pBuffer ) {
+            rs.BlendState.SetAdditiveBlending();
+            rs.BlendState.SetDirty();
+            UpdateRenderStates();
+            cbPool->BindVS( 0, alloc );
+            cbPool->BindPS( 0, alloc );
+            Context->Draw( drawCount * 6, 0 );
+        }
+    }
+
+    if ( !m_GrassBurnSteamPuffs.empty() ) {
+        float dayLight = 1.0f;
+        if ( GSky* sky = Engine::GAPI->GetSky() ) {
+            const auto& acb = sky->GetAtmosphereCB();
+            dayLight = std::clamp( acb.AC_LightPos.y * 2.4f + 0.15f, 0.0f, 1.0f ) * acb.AC_SunVisibility;
+        }
+        GrassBurnFlameCB cb = {};
+        cb.GF_ViewProj = viewProjMat;
+        cb.GF_CamRight = camRight;
+        cb.GF_Time = timeNow;
+        cb.GF_WindLean = windLean;
+        const UINT drawCount = static_cast<UINT>((std::min)( m_GrassBurnSteamPuffs.size(), kGrassBurnMaxFlames ));
+        cb.GF_Count = static_cast<float>(drawCount);
+        for ( UINT i = 0; i < drawCount; ++i ) {
+            const GrassBurnSteamPuff& p = m_GrassBurnSteamPuffs[i];
+            const float progress = std::clamp( p.Age / (std::max)( p.MaxAge, 0.1f ), 0.0f, 1.0f );
+            const float fadeIn = std::clamp( progress / 0.16f, 0.0f, 1.0f );
+            const float fadeOut = std::clamp( (1.0f - progress) / 0.68f, 0.0f, 1.0f );
+            const float alpha = fadeIn * fadeOut * 0.50f;
+            const float halfWidth = p.Radius * (0.75f + progress * 0.95f);
+            const float height = p.Radius * (1.75f + progress * 0.65f);
+            cb.GF_FlamesPosSize[i] = XMFLOAT4( p.BasePos.x, p.BasePos.y + progress * 68.0f, p.BasePos.z, halfWidth );
+            cb.GF_FlamesParams[i] = XMFLOAT4( alpha, height, p.Seed, 1.0f + dayLight );
+        }
+        const ConstantBufferAllocation alloc = cbPool->Allocate( &cb, sizeof( cb ) );
+        if ( alloc.pBuffer ) {
+            rs.BlendState.SetAlphaBlending();
+            rs.BlendState.SetDirty();
+            UpdateRenderStates();
+            cbPool->BindVS( 0, alloc );
+            cbPool->BindPS( 0, alloc );
+            Context->Draw( drawCount * 6, 0 );
+        }
+    }
 }

@@ -419,6 +419,11 @@ public:
     ID3D11ShaderResourceView* GetFootprintTrackSRV() const;
     void UpdateFootprintTrackMap();
 
+    void GetBurnTrackParams( float4& outParams ) const override;
+    ID3D11ShaderResourceView* GetGrassBurnSRV() const;
+    void UpdateGrassBurnSystem();
+    void DrawGrassBurnFlames();
+
     void SetFrameNeedsJitter() { m_FrameNeedsJitter = true; }
 
     void StoreVobPreviousTransforms();
@@ -870,6 +875,66 @@ private:
     float m_FootprintTrackActiveSeconds = 0.0f;
     float m_FootprintFadeAccumSeconds = 0.0f;
     Microsoft::WRL::ComPtr<ID3D11BlendState> m_FootprintMaxBlendState;
+    enum class GrassSpellKind : uint8_t { Fire, Frost, Lightning };
+    struct GrassBurnIgniter {
+        XMFLOAT3 Pos = XMFLOAT3( 0.0f, 0.0f, 0.0f );
+        GrassSpellKind Kind = GrassSpellKind::Fire;
+    };
+    struct GrassBurnCell {
+        int CellX = 0;
+        int CellZ = 0;
+        float PosY = 0.0f;
+        float OriginX = 0.0f;
+        float OriginZ = 0.0f;
+        float Dry = 0.0f;
+        float Char = 0.0f;
+        float Ember = 0.0f;
+        float Frost = 0.0f;
+        float Age = 0.0f;
+        float BurnDuration = 4.0f;
+        float EmberDuration = 7.0f;
+        float CharHoldSeconds = 120.0f;
+        float Seed = 0.5f;
+        uint8_t State = 0; // 0 = drying, 1 = burning, 2 = ember/scorch, 3 = charred, 4 = frosted
+        uint8_t IsLightningScorch = 0; // 1 = stamp branching Lichtenberg scorch arms into R channel
+    };
+    struct GrassBurnSteamPuff {
+        XMFLOAT3 BasePos = XMFLOAT3( 0.0f, 0.0f, 0.0f );
+        float Radius = 34.0f;
+        float Age = 0.0f;
+        float MaxAge = 2.0f;
+        float Seed = 0.5f;
+    };
+    struct GrassBurnBlaze {
+        float OriginX = 0.0f;
+        float OriginZ = 0.0f;
+        float Age = 0.0f;
+    };
+    struct GrassBurnFlame {
+        XMFLOAT3 BasePos = XMFLOAT3( 0.0f, 0.0f, 0.0f );
+        float HalfWidth = 28.0f;
+        float Height = 64.0f;
+        float Intensity = 0.0f;
+        float Seed = 0.0f;
+    };
+    std::unordered_map<uint64_t, GrassBurnCell> m_GrassBurnCells;
+    std::vector<GrassBurnBlaze> m_GrassBurnBlazes;
+    std::vector<GrassBurnIgniter> m_GrassBurnIgniters;
+    std::vector<XMFLOAT3> m_GrassBurnNearbyGrass;
+    std::vector<GrassBurnFlame> m_GrassBurnActiveFlames;
+    std::vector<GrassBurnSteamPuff> m_GrassBurnSteamPuffs;
+    std::vector<uint32_t> m_GrassBurnCPUImage;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_GrassBurnTexture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_GrassBurnSRV;
+    XMFLOAT2 m_GrassBurnOrigin = XMFLOAT2( 0.0f, 0.0f );
+    bool m_GrassBurnInitialized = false;
+    bool m_GrassBurnHasContent = false;
+    bool m_GrassBurnDirty = false;
+    float m_GrassBurnUploadAccum = 0.0f;
+    float m_GrassBurnSpreadAccum = 0.0f;
+    void ResetGrassBurnSystem();
+    void CollectGrassBurnCandidates();
+    void UploadGrassBurnMapIfNeeded( float dt );
     std::unordered_map<int, Microsoft::WRL::ComPtr<ID3D11BlendState>> m_DecalReactiveBlendStates;
     XMFLOAT4X4 m_PrevViewProjMatrix;
     

@@ -1290,23 +1290,27 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         float2 oceanWeights = OceanShoreWeights(coast.depth, coast.distance);
         if (oceanWeights.x > 0.001f || oceanWeights.y > 0.001f)
         {
-            const float oceanNormalFootprintM = max(oceanFootprintM * 1.25f, 0.055f);
+            // Restore Build-390 wave readability and crisp sun-glint facets up close, while
+            // ramping filtering and damping smoothly only on coarse footprints / far grazing rays
+            // so FSR 3 Performance and SMAA stay shimmer-free.
+            float oceanCoarseFootprint = smoothstep(0.06f, 0.28f, oceanFootprintM);
+            const float oceanNormalFootprintM = max(
+                oceanFootprintM * lerp(1.0f, 1.25f, oceanCoarseFootprint),
+                lerp(0.024f, 0.055f, oceanCoarseFootprint));
             OceanSurfaceSample oceanSample = OceanEvaluate(Input.vWorldPosition.xz, oceanNormalFootprintM, oceanWeights, OI_Drift);
             float flatness = smoothstep(0.64278761f, 0.77714596f, waterGeometryUp);
             float oceanBlend = saturate(max(oceanWeights.x, oceanWeights.y * 0.85f)) * flatness;
-            // Balanced wave readability up close with calmer high-frequency slopes at grazing angles,
-            // mid/far distance, and coarse FSR 3 Performance footprints so reflections stay clean in SMAA & FSR 3.
-            float distanceCalm = lerp(1.0f, 0.62f, smoothstep(7000.0f, 30000.0f, waterViewDistance));
-            float grazingCalm = lerp(0.50f, 1.0f, smoothstep(0.02f, 0.24f, abs(viewDirection.y)));
-            float footprintCalm = 1.0f / (1.0f + max(oceanNormalFootprintM - 0.045f, 0.0f) * 0.85f);
-            float oceanSlopeGain = lerp(1.32f, 1.56f, stormBoost) * distanceCalm * grazingCalm * footprintCalm;
+            float distanceCalm = lerp(1.0f, 0.72f, smoothstep(8000.0f, 35000.0f, waterViewDistance));
+            float grazingCalm = lerp(0.58f, 1.0f, smoothstep(0.02f, 0.22f, abs(viewDirection.y)));
+            float footprintCalm = 1.0f / (1.0f + max(oceanNormalFootprintM - 0.045f, 0.0f) * lerp(0.65f, 0.90f, oceanCoarseFootprint));
+            float oceanSlopeGain = lerp(1.78f, 2.02f, stormBoost) * distanceCalm * grazingCalm * footprintCalm;
             float3 fftNormal = normalize(float3(
                 -oceanSample.slope.x * oceanSlopeGain + waterRainNormalDistortion.x,
                 1.0f,
                 -oceanSample.slope.y * oceanSlopeGain + waterRainNormalDistortion.y));
             float3 fftWithSwell = normalize(fftNormal / max(fftNormal.y, 0.25f) + swell);
             wf = normalize(lerp(wf, fftWithSwell, oceanBlend));
-            ws = normalize(lerp(ws, fftWithSwell, oceanBlend * 0.95f));
+            ws = normalize(lerp(ws, fftWithSwell, oceanBlend * lerp(0.80f, 0.92f, oceanCoarseFootprint)));
         }
     }
     else
@@ -1321,19 +1325,22 @@ PS_OUTPUT PSMain(PS_INPUT Input)
             if (legacyLakeMix > 0.001f)
             {
                 const float kLakeFreqScale = 1.80f;
-                const float lakeFootprintM = max(oceanFootprintM * 1.35f, 0.065f);
+                float lakeCoarseFootprint = smoothstep(0.06f, 0.26f, oceanFootprintM);
+                const float lakeFootprintM = max(
+                    oceanFootprintM * lerp(1.05f, 1.35f, lakeCoarseFootprint),
+                    lerp(0.032f, 0.065f, lakeCoarseFootprint));
                 float2 lakeSlope = OceanEvaluateLakeSlope(Input.vWorldPosition.xz, lakeFootprintM, kLakeFreqScale, OI_Drift);
-                float lakeDistanceCalm = lerp(1.0f, 0.55f, smoothstep(5000.0f, 22000.0f, waterViewDistance));
-                float lakeGrazingCalm = lerp(0.55f, 1.0f, smoothstep(0.02f, 0.24f, abs(viewDirection.y)));
-                float lakeFootprintCalm = 1.0f / (1.0f + max(lakeFootprintM * kLakeFreqScale - 0.05f, 0.0f) * 0.75f);
-                float lakeSlopeGain = lerp(0.32f, 0.50f, stormBoost) * lakeDistanceCalm * lakeGrazingCalm * lakeFootprintCalm;
+                float lakeDistanceCalm = lerp(1.0f, 0.65f, smoothstep(5500.0f, 24000.0f, waterViewDistance));
+                float lakeGrazingCalm = lerp(0.60f, 1.0f, smoothstep(0.02f, 0.22f, abs(viewDirection.y)));
+                float lakeFootprintCalm = 1.0f / (1.0f + max(lakeFootprintM * kLakeFreqScale - 0.05f, 0.0f) * lerp(0.65f, 0.85f, lakeCoarseFootprint));
+                float lakeSlopeGain = lerp(0.44f, 0.66f, stormBoost) * lakeDistanceCalm * lakeGrazingCalm * lakeFootprintCalm;
                 legacyLakeSlope = -lakeSlope * lakeSlopeGain;
                 float3 lakeFftNormal = normalize(float3(
                     legacyLakeSlope.x + waterRainNormalDistortion.x * 0.14f,
                     1.0f,
                     legacyLakeSlope.y + waterRainNormalDistortion.y * 0.14f));
-                wf = normalize(lerp(wf, lakeFftNormal, legacyLakeMix * 0.90f));
-                ws = normalize(lerp(ws, lakeFftNormal, legacyLakeMix * 0.85f));
+                wf = normalize(lerp(wf, lakeFftNormal, legacyLakeMix * 0.88f));
+                ws = normalize(lerp(ws, lakeFftNormal, legacyLakeMix * 0.78f));
             }
         }
     }
@@ -1346,8 +1353,10 @@ PS_OUTPUT PSMain(PS_INPUT Input)
 
     // Use the exact same wave-normal smoothing for BOTH LowClouds/sky and world/VOB SSR
     // so cloud and geometry reflections deform and flatten identically with distance.
-    float normalSmooth = 0.42f + 0.18f * SmootherStep01(saturate((waterViewDistance - 1500.0f) / 12000.0f));
-    float oceanDistanceSmoothAmount = 0.24f;
+    // Match Build 390 reflection breakup up close and smooth slightly more only on coarse footprints.
+    float reflectionFootprintCalm = smoothstep(0.08f, 0.35f, oceanFootprintM) * 0.08f;
+    float normalSmooth = 0.34f + 0.18f * SmootherStep01(saturate((waterViewDistance - 1500.0f) / 12000.0f)) + reflectionFootprintCalm;
+    float oceanDistanceSmoothAmount = 0.21f;
     float oceanDistanceSmooth = oceanDistanceSmoothAmount
         * SmootherStep01(saturate((waterViewDistance - 3500.0f) / 24000.0f));
     normalSmooth = saturate(normalSmooth + oceanMask * oceanDistanceSmooth);
@@ -1536,13 +1545,31 @@ PS_OUTPUT PSMain(PS_INPUT Input)
         }
 
         // Sample SkyLowCloudLayer at the exact same skyUV as the reflected sky (matching Kirides'
-        // WaterShading.hlsl) with a single bilinear sentinel-aware lookup and identical contrast boost.
+        // WaterShading.hlsl) with a single bilinear sentinel-aware lookup and Build-390 cloud sun corona.
         float4 rawClouds = SampleValidSkyLowCloudsRaw(skyUV);
         if (rawClouds.a >= 0.0f)
         {
             float4 clouds = ResolveLowCloudLayer(rawClouds, liveSky);
             effectiveCloudAlpha = saturate(clouds.a);
-            float3 composited = liveSky * (1.0f - effectiveCloudAlpha) + clouds.rgb;
+            float3 cloudColor = clouds.rgb;
+            if (effectiveCloudAlpha > 0.001f)
+            {
+                float backlitEdgeWeight = effectiveCloudAlpha * (1.0f - smoothstep(0.70f, 0.96f, effectiveCloudAlpha) * 0.65f);
+                float3 coronaSunDir = normalize(lerp(
+                    float3(-0.25f, 0.72f, 0.18f),
+                    AC_LightPos.xyz,
+                    saturate(abs(AC_LightPos.y) + 0.12f)));
+                float coronaSunVisibility = saturate(AC_SunVisibility)
+                    * smoothstep(0.02f, 0.35f, AC_LightPos.y);
+                float cloudCoronaOcclusion = max(saturate(AC_RainFXWeight), saturate(AC_CloudOvercastWeight - 0.30f) / 0.70f);
+                float drySunPreservationFade = 1.0f - smoothstep(0.01f, 0.32f, cloudCoronaOcclusion);
+                float sunCoronaMask = smoothstep(0.94f, 0.996f, dot(normalize(skyDir), coronaSunDir))
+                    * coronaSunVisibility
+                    * drySunPreservationFade;
+                float3 warmCloudGlow = lerp(float3(1.00f, 0.78f, 0.48f), float3(1.00f, 0.94f, 0.80f), saturate(AC_LightPos.y * 2.5f));
+                cloudColor += warmCloudGlow * (backlitEdgeWeight * sunCoronaMask * 0.18f * max(0.0f, AC_LowCloudSunLight));
+            }
+            float3 composited = liveSky * (1.0f - effectiveCloudAlpha) + cloudColor;
             liveSky = max(liveSky + (composited - liveSky) * lerp(1.12f, 1.30f, effectiveCloudAlpha), 0.0f);
         }
     }

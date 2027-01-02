@@ -567,10 +567,14 @@ XRESULT D3D11ShaderManager::Init() {
         .with_entrypoint( "VSMainStamp" ) );
     Shaders.push_back( ShaderInfo::make<VShaderID::VS_UnderwaterBubbles>( "PS_PFX_UnderwaterBubbles.hlsl" )
         .with_entrypoint( "VSMain" ) );
+    Shaders.push_back( ShaderInfo::make<VShaderID::VS_GrassBurnFlame>( "PS_PFX_GrassBurnFlame.hlsl" )
+        .with_entrypoint( "VSMain" ) );
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_FootprintScroll>( "PS_PFX_Footprint.hlsl" )
         .with_entrypoint( "PSMainScroll" ) );
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_FootprintStamp>( "PS_PFX_Footprint.hlsl" )
         .with_entrypoint( "PSMainStamp" ) );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_GrassBurnFlame>( "PS_PFX_GrassBurnFlame.hlsl" )
+        .with_entrypoint( "PSMain" ) );
 
     Shaders.push_back( ShaderInfo::make<VShaderID::VS_CinemaScope>( "VS_CinemaScope.hlsl" )  );
 

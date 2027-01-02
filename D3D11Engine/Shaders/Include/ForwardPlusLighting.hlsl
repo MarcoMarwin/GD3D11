@@ -264,6 +264,12 @@ float3 FP_ComputeSunLighting(
         AC_FootprintTrackOriginAndSize, AC_FootprintTrackEnabled,
         wsPosition, wsNormal, diffuseColor, preSnowDiffuse,
         snowCover, softSurfaceType, npcMaterial, footprintShadow, fpPerturbWS, wsViewDir, snowViewDist );
+    float grassBurnChar = 0.0f;
+    float3 grassBurnEmber = float3( 0.0f, 0.0f, 0.0f );
+    PLS_ApplyGrassBurn(
+        FP_SS_Linear, AC_BurnTrackParams,
+        wsPosition, wsNormal, twoSidedBacklitMaterial, softSurfaceType, npcMaterial,
+        AC_Time, diffuseColor, specIntensity, specPower, snowCover, grassBurnChar, grassBurnEmber );
     outSnowCover = snowCover;
     outFootprintShadow = footprintShadow;
     outFootprintPerturbWS = fpPerturbWS;
@@ -339,7 +345,7 @@ float3 FP_ComputeSunLighting(
 
     float sssSunWeight = saturate( (AC_LightPos.y + 0.08f) * 3.0f ) * AC_SunVisibility * GetRainSkyVisibility();
     float sssMoonWeight = AC_MoonVisibility * 0.12f;
-    float sssLightWeight = max( sssSunWeight, sssMoonWeight ) * (1.0f - grassSnowCollarMask * 0.88f);
+    float sssLightWeight = max( sssSunWeight, sssMoonWeight ) * (1.0f - grassSnowCollarMask * 0.88f) * (1.0f - grassBurnChar * 0.90f);
     float materialBacklitMask = max( vegetationBacklitMask, twoSidedBacklitMaterial );
     if ( AC_EnableSSS > 0.5f && sssLightWeight > 0.001f && materialBacklitMask > 0.001f ) {
         float sssShadow = lerp( 0.28f, 1.0f, saturate( shadow ) );
@@ -376,6 +382,7 @@ float3 FP_ComputeSunLighting(
     litPixel = PLS_ApplySnowSparkle(
         litPixel, wsPosition, snowViewDist, V, normal, snowCover,
         sun, moonLightActive ? float3( 0.42f, 0.56f, 1.0f ) : lightColor.rgb );
+    litPixel += grassBurnEmber;
 
     return litPixel;
 }

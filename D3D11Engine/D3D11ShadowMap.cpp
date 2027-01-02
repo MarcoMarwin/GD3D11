@@ -2226,6 +2226,8 @@ XRESULT D3D11ShadowMap::DrawWorldLights()
     ID3D11ShaderResourceView* rainShadowFarSRV = graphicsEngine->Effects->GetRainShadowmapFar()
         ? graphicsEngine->Effects->GetRainShadowmapFar()->GetShaderResView().Get() : nullptr;
     m_context->PSSetShaderResources( 22, 1, &rainShadowFarSRV );
+    ID3D11ShaderResourceView* grassBurnSRV = graphicsEngine->GetGrassBurnSRV();
+    m_context->PSSetShaderResources( 23, 1, &grassBurnSRV );
 
     // CSM: Nur 1x rendern!
     graphicsEngine->GetPfxRenderer()->DrawFullScreenQuad();
@@ -2235,8 +2237,8 @@ XRESULT D3D11ShadowMap::DrawWorldLights()
     m_context->PSSetShaderResources( 3, std::size( nullSrv ), nullSrv );
     ID3D11ShaderResourceView* nullPostSRVs[2] = { nullptr, nullptr };
     m_context->PSSetShaderResources( 18, 2, nullPostSRVs );
-    ID3D11ShaderResourceView* nullFarRainSRV = nullptr;
-    m_context->PSSetShaderResources( 22, 1, &nullFarRainSRV );
+    ID3D11ShaderResourceView* nullFarRainSRV[2] = { nullptr, nullptr };
+    m_context->PSSetShaderResources( 22, 2, nullFarRainSRV );
 
     return XR_SUCCESS;
 }

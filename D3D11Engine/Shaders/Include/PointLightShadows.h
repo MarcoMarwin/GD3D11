@@ -241,6 +241,123 @@ static const float2 PLS_RAIN_OUTER_4[4] = {
 };
 
 Texture2D TX_RainShadowmapFar : register( t22 );
+Texture2D TX_GrassBurnMap : register( t23 ); // R = char/burnt/scorch, G = active ember/heat, B = dry ahead, A = frost/rime
+
+// Applies burning/charred/frosted Grass & Korn shading and soot/rime on soft ground underneath.
+// Early-outs at near-zero cost when burnTrackParams.w <= 0.5 (no active cells).
+void PLS_ApplyGrassBurn(
+    SamplerState linearSampler,
+    float4 burnTrackParams,
+    float3 wsPosition,
+    float3 wsNormal,
+    float twoSidedBacklitMaterial,
+    float softSurfaceType,
+    float npcMaterial,
+    float timeSeconds,
+    inout float3 diffuseColor,
+    inout float specIntensity,
+    inout float specPower,
+    inout float snowCover,
+    out float outBurnChar,
+    out float3 outBurnEmber )
+{
+    outBurnChar = 0.0f;
+    outBurnEmber = float3( 0.0f, 0.0f, 0.0f );
+
+    [branch]
+    if ( burnTrackParams.w <= 0.5f || npcMaterial > 0.5f || burnTrackParams.z <= 1.0f )
+        return;
+
+    bool isGrass = (twoSidedBacklitMaterial > 0.5f);
+    bool isSoftGround = (!isGrass && wsNormal.y > 0.45f && softSurfaceType > 0.01f);
+    if ( !isGrass && !isSoftGround )
+        return;
+
+    float2 uv = (wsPosition.xz - burnTrackParams.xy) / burnTrackParams.z;
+    float edgeDist = min( min( uv.x, 1.0f - uv.x ), min( uv.y, 1.0f - uv.y ) );
+    if ( edgeDist <= 0.0f )
+        return;
+
+    float4 burn = TX_GrassBurnMap.SampleLevel( linearSampler, uv, 0 );
+    float edgeFade = smoothstep( 0.0f, 0.04f, edgeDist );
+    burn *= edgeFade;
+    if ( burn.r + burn.g + burn.b + burn.a <= 0.004f )
+        return;
+
+    float coarseNoise = PLS_SnowValueNoise( wsPosition.xz * 0.032f + float2( 3.7f, 11.2f ) );
+    float fineNoise = PLS_SnowValueNoise( wsPosition.xz * 0.115f + float2( 17.9f, 5.4f ) );
+    float organic = coarseNoise * 0.62f + fineNoise * 0.38f;
+
+    float dryMask = saturate( burn.b * lerp( 0.65f, 1.15f, organic ) );
+    float charMask = saturate( smoothstep( 0.04f, 0.36f, burn.r + (organic - 0.5f) * 0.42f * burn.r ) );
+    float emberStrength = saturate( burn.g );
+    float frostMask = saturate( smoothstep( 0.06f, 0.48f, burn.a + (organic - 0.5f) * 0.34f * burn.a ) );
+
+    // Active heat melts back local snow dusting so embers remain visible (unless frosted over).
+    float heatMelt = saturate( max( emberStrength * 1.6f, charMask * 0.65f ) ) * (1.0f - frostMask);
+    snowCover *= (1.0f - heatMelt);
+
+    float luma = dot( diffuseColor, float3( 0.2126f, 0.7152f, 0.0722f ) );
+    if ( isGrass )
+    {
+        float3 dryTint = float3( 0.52f, 0.40f, 0.18f ) * max( luma * 1.6f, 0.35f );
+        diffuseColor = lerp( diffuseColor, dryTint, dryMask * 0.62f * (1.0f - charMask) * (1.0f - frostMask) );
+
+        float ashMask = smoothstep( 0.52f, 0.78f, organic ) * smoothstep( 0.45f, 0.90f, burn.r ) * (1.0f - emberStrength * 0.8f);
+        float3 soot = float3( 0.055f, 0.048f, 0.042f ) + luma * 0.08f;
+        float3 ash = float3( 0.20f, 0.19f, 0.175f );
+        float3 burntCol = lerp( soot, ash, ashMask * 0.55f );
+        diffuseColor = lerp( diffuseColor, burntCol, charMask * 0.90f );
+        specIntensity *= (1.0f - charMask * 0.88f);
+        specPower = lerp( specPower, 4.0f, charMask );
+
+        float flicker = 0.78f + 0.22f * sin( timeSeconds * 8.5f + coarseNoise * 19.0f + fineNoise * 11.0f );
+        float emberEdge = smoothstep( 0.18f, 0.82f, emberStrength * lerp( 0.55f, 1.35f, fineNoise ) );
+        outBurnEmber = lerp( float3( 1.25f, 0.24f, 0.02f ), float3( 2.35f, 0.88f, 0.10f ), emberEdge )
+            * emberEdge * flicker * 0.85f;
+        outBurnChar = charMask;
+
+        if ( frostMask > 0.002f )
+        {
+            float3 rimeCol = lerp( float3( 0.66f, 0.77f, 0.90f ), float3( 0.84f, 0.90f, 0.96f ), saturate( organic * 0.75f + 0.25f ) );
+            diffuseColor = lerp( diffuseColor, rimeCol, frostMask * 0.78f );
+            specIntensity = lerp( specIntensity, max( specIntensity, 0.36f ), frostMask * 0.72f );
+            specPower = lerp( specPower, 28.0f, frostMask );
+            outBurnEmber *= (1.0f - frostMask);
+            outBurnChar *= (1.0f - frostMask * 0.5f);
+        }
+    }
+    else
+    {
+        // Soft ground underneath burnt/frosted grass: soot + restrained embers, or crisp rime dusting.
+        float groundChar = charMask * 0.72f;
+        float ashMask = smoothstep( 0.48f, 0.78f, organic ) * smoothstep( 0.50f, 0.92f, burn.r ) * (1.0f - emberStrength * 0.85f);
+        float3 dryGround = diffuseColor * float3( 0.96f, 0.90f, 0.74f );
+        diffuseColor = lerp( diffuseColor, dryGround, dryMask * 0.28f * (1.0f - groundChar) * (1.0f - frostMask) );
+        float3 soot = diffuseColor * float3( 0.22f, 0.20f, 0.18f );
+        float3 ash = float3( 0.18f, 0.17f, 0.16f );
+        diffuseColor = lerp( diffuseColor, lerp( soot, ash, ashMask * 0.42f ), groundChar );
+        specIntensity *= (1.0f - groundChar * 0.70f);
+
+        float flicker = 0.80f + 0.20f * sin( timeSeconds * 7.2f + coarseNoise * 15.0f );
+        float vein = smoothstep( 0.58f, 0.92f, fineNoise * 0.65f + coarseNoise * 0.35f );
+        float emberFloor = smoothstep( 0.12f, 0.75f, emberStrength ) * vein;
+        outBurnEmber = lerp( float3( 1.10f, 0.18f, 0.01f ), float3( 2.10f, 0.70f, 0.06f ), emberFloor )
+            * emberFloor * flicker * 0.75f;
+        outBurnChar = groundChar;
+
+        if ( frostMask > 0.002f )
+        {
+            float groundFrost = frostMask * 0.70f;
+            float3 rimeGround = lerp( float3( 0.62f, 0.72f, 0.84f ), float3( 0.80f, 0.86f, 0.93f ), saturate( fineNoise * 0.6f + coarseNoise * 0.4f ) );
+            diffuseColor = lerp( diffuseColor, rimeGround, groundFrost );
+            specIntensity = lerp( specIntensity, max( specIntensity, 0.28f ), groundFrost );
+            specPower = lerp( specPower, 24.0f, groundFrost );
+            outBurnEmber *= (1.0f - frostMask);
+            outBurnChar *= (1.0f - groundFrost * 0.5f);
+        }
+    }
+}
 
 float PLS_SampleRainSkyExposureFar(
     SamplerComparisonState compSampler,
@@ -443,14 +560,15 @@ float3 PLS_ApplyWinterSnowCoverWithExposure(
         skinChroma *= (1.0f - smoothstep( 0.62f, 0.85f, wsNormal.y ));
         float catchMaterial = 1.0f - skinChroma * 0.92f;
 
-        float microGrain = PLS_SnowValueNoise( diffuseColor.rg * 19.0f + float2( diffuseColor.b * 9.5f, luma * 11.5f ) );
-        float flakeSpeck = PLS_SnowValueNoise( diffuseColor.rg * 54.0f + float2( luma * 23.5f, diffuseColor.b * 17.5f ) );
+        float microGrain = PLS_SnowValueNoise( diffuseColor.rg * 7.0f + float2( diffuseColor.b * 3.5f, luma * 4.5f ) );
+        float flakeSpeck = PLS_SnowValueNoise( diffuseColor.rg * 15.0f + float2( luma * 6.5f, diffuseColor.b * 5.0f ) );
         float creviceCatch = smoothstep( 0.72f, 0.12f, luma );
-        float snowOrder = topCatch * 0.32f + creviceCatch * 0.12f + microGrain * 0.34f + flakeSpeck * 0.22f;
+        float snowOrder = topCatch * 0.42f + creviceCatch * 0.14f + microGrain * 0.30f + flakeSpeck * 0.14f;
 
-        // Start showing light flecks early while keeping max coverage (~40-50% of top surfaces) unchanged.
-        float threshold = lerp( 0.85f, 0.68f, actorSnow );
-        float snowPatch = smoothstep( threshold - 0.035f, threshold + 0.035f, snowOrder );
+        // Soft transition and lower color-noise frequencies prevent grainy shimmering without TAA/FSR 3
+        // while keeping start/max coverage (~40-50% of top surfaces) consistent.
+        float threshold = lerp( 0.88f, 0.72f, actorSnow );
+        float snowPatch = smoothstep( threshold - 0.11f, threshold + 0.11f, snowOrder );
 
         float npcCover = snowPatch * lerp( 0.50f, 0.76f, creviceCatch ) * catchMaterial;
         float3 npcSnowAlbedo = float3( 0.78f, 0.81f, 0.84f ) * lerp( 0.93f, 1.02f, topCatch );
@@ -1145,6 +1263,12 @@ void PLS_PrepareDeferredPointLightSurfaceEx(
         footprintOriginAndSize, footprintEnabled,
         wsPosition, wsNormal, diffuseColor, preSnowDiffuse,
         snowCover, softSurfaceType, npcMaterial, outFootprintShadow, outFootprintPerturbWS, wsViewDir, viewDistance );
+    float burnCharDummy = 0.0f;
+    float3 burnEmberDummy = float3( 0.0f, 0.0f, 0.0f );
+    PLS_ApplyGrassBurn(
+        linearSampler, AC_BurnTrackParams,
+        wsPosition, wsNormal, twoSidedBacklitMaterial, softSurfaceType, npcMaterial,
+        AC_Time, diffuseColor, specIntensity, specPower, snowCover, burnCharDummy, burnEmberDummy );
     specIntensity = lerp( specIntensity, 0.22f, snowCover );
     specPower = lerp( specPower, 28.0f, snowCover );
     float fpSlopeSpec = saturate( length( outFootprintPerturbWS ) * 0.35f );
